@@ -1,3 +1,40 @@
+const themePicker = document.querySelector(".theme-picker");
+if (themePicker) {
+  const themeButtons = themePicker.querySelectorAll("[data-theme-choice]");
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    for (const button of themeButtons) {
+      button.setAttribute("aria-pressed", String(button.dataset.themeChoice === theme));
+    }
+  }
+
+  applyTheme(document.documentElement.dataset.theme);
+  for (const button of themeButtons) {
+    button.addEventListener("click", () => {
+      const theme = button.dataset.themeChoice;
+      applyTheme(theme);
+      try {
+        localStorage.setItem("dam-test-theme", theme);
+      } catch {}
+    });
+  }
+  themePicker.hidden = false;
+}
+
+const alertsChoice = document.querySelector('input[name="category"][value="alerts"]');
+const recipientSettings = document.querySelector("#recipient-settings");
+if (alertsChoice && recipientSettings) {
+  const recipient = recipientSettings.querySelector("input");
+  function updateRecipientField() {
+    recipientSettings.hidden = !alertsChoice.checked;
+    recipient.disabled = !alertsChoice.checked;
+  }
+
+  alertsChoice.addEventListener("change", updateRecipientField);
+  window.addEventListener("pageshow", updateRecipientField);
+  updateRecipientField();
+}
+
 const progress = document.querySelector("[data-state-url]");
 if (progress) {
   const statusBadge = document.querySelector("#run-status");

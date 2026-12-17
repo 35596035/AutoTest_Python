@@ -1,5 +1,18 @@
 # DAM+ 網頁功能點擊測試
 
+## Windows 執行檔
+
+雙擊專案根目錄的 `DAM-Test.exe`，本機測試台會自動在預設瀏覽器開啟。選好測試分類並按「開始測試」，再於 Playwright 開啟的 Chrome 視窗手動輸入驗證碼並登入。測試期間請保持執行檔的終端機視窗開啟。
+
+執行檔內含 Python 與程式套件，測試使用電腦已安裝的 Google Chrome。站台與帳號設定可從執行檔旁的 `.env` 讀取，也可在測試台填寫。執行紀錄和截圖會存入同層的 `screenshots`，保留期限預設七天。
+
+修改程式後，可以在 Windows 重新封裝。製作方式使用 [Playwright 的 PyInstaller 封裝流程](https://playwright.dev/python/docs/library#pyinstaller)。
+
+```powershell
+python -m pip install -r requirements-web.txt "pyinstaller>=6.21,<7"
+python build_exe.py
+```
+
 ## 本機測試網站
 
 ```powershell
@@ -7,17 +20,27 @@ python -m pip install -r requirements-web.txt
 python web_app.py
 ```
 
-開啟 [本機測試台](http://127.0.0.1:8765/)。在頁面填寫站台網址、測試帳號與密碼，選擇測試分類後按「開始測試」，再到測試開啟的 Chrome 視窗手動輸入驗證碼並登入。測試台一次執行一組測試。資料異動案例預設關閉，勾選後才會在對應分類執行。
+開啟 [本機測試台](http://127.0.0.1:8765/)。在頁面填寫站台網址、測試帳號與密碼，選擇測試分類後按「開始測試」，再到測試開啟的 Chrome 視窗手動輸入驗證碼並登入。測試台一次執行一組測試。所選分類會一併執行對應的新增、編輯、刪除及 DAM 規格案例。
+
+設定頁和結果頁右上角可切換「淺色」或「深色」。首次開啟時跟隨系統外觀，手動切換後會記住此瀏覽器的選擇。
+
+勾選「排程與告警」時，可以填寫「排程與告警的測試接收者」，輸入站台接收者清單上的完整帳號或 Email。測試會先在新增表單確認已選取應用系統，再到發送設定查找帳號。表單沒有應用系統選項、清單沒有可選的系統，或找不到指定帳號時，報告會註明原因。留白時，排程沿用登入帳號，告警執行原有的草稿檢查。
 
 頁面會從目前的環境變數或 `.env` 帶入預設網址與帳號。使用同一個站台來源與帳號時，兩個密碼欄位可留白以沿用原設定。變更用密碼是 `load_env.py` 的既有欄位，現有案例尚未使用。表單內容只用於當次執行，不會寫回 `.env`。
 
 完成後會自動顯示通過、失敗與略過案例，可點選案例截圖、成功提示或操作結果圖在頁面內預覽。「執行紀錄」會讀取 `screenshots/` 既有的 `summary.json`，即使命令列產生的報告也能查看。結果和圖片保存在原本的資料夾，因此這版啟動時無需 MySQL。
 
+測試台會在啟動和開啟執行紀錄時清理超過七天的紀錄與截圖。網頁測試以完成或中止時間計算，命令列報告以 `summary.json` 的修改時間計算。可在啟動時調整保留天數，例如保留十四天。
+
+```powershell
+python web_app.py --retention-days 14
+```
+
 ## 命令列執行
 
 使用既有的 `.env` 與 Chrome 執行 `main.py`。程式會填入測試帳號與密碼，請在開啟的 Chrome 視窗輸入驗證碼並按「登入」。登入後會依功能順序自動操作。
 
-直接執行 `python main.py` 會跑全部分類，並各新增及儲存一筆測試報表、圖表、資料集和條件集。新增、編輯、刪除案例會另外建立臨時資料，編輯後核對識別碼，再刪除該案例建立的資料並重新查找確認。指定 `--category` 時，可以加上 `--crud` 執行對應的新增、編輯、刪除案例，或用既有的 `--create-report`、`--create-chart`、`--create-classification` 執行會保留結果的新增案例。
+直接執行 `python main.py` 會跑全部分類，包含 DAM 規格書案例，並各新增及儲存一筆測試報表、圖表、資料集和條件集。新增、編輯、刪除案例會另外建立臨時資料，編輯後核對識別碼，再刪除該案例建立的資料並重新查找確認。指定 `--category` 時，可以加上 `--crud` 執行對應的新增、編輯、刪除案例，或用既有的 `--create-report`、`--create-chart`、`--create-classification` 執行會保留結果的新增案例。
 
 ```powershell
 python -m pip install playwright python-dotenv
@@ -28,6 +51,8 @@ python main.py --category reports --create-report
 python main.py --category charts --create-chart
 python main.py --category classification --create-classification
 python main.py --category dashboards --category reports --category charts --category classification --category regulations --crud
+python main.py --category reports --category classification --category alerts --dam-spec
+python main.py --category alerts --dam-spec --recipient-account qa@example.test
 ```
 
 | 分類 | `--category` | 驗證內容 |
@@ -52,6 +77,20 @@ python main.py --category dashboards --category reports --category charts --cate
 新增圖表會建立直條圖，從「欄位與資料集」的「人」將「資料庫使用者」拖到 X 軸，再將「次數」拖到 Y 軸。選擇過去 30 分鐘後重整，儲存並重新開啟圖表核對兩軸。這個站台重新開啟圖表時會顯示預設的過去 15 分鐘。程式會在該次執行資料夾下儲存 `charts/create-chart.png`，並在 `summary.json` 記錄圖表名稱、軸欄位及兩個時段。
 
 資料分類新增案例會將資料集的「欄位」選為「資料庫使用者」，加入自訂資料 `test`。條件集會把「資料庫使用者」拖入條件區，將 `IS` 改成 `EXIST`。兩筆資料以含時間戳記的名稱儲存，再從各自的清單重新開啟核對。核對後回到清單，把該筆名稱填入「搜尋」，確認只顯示該筆資料再截圖。執行資料夾會保留 `classification/create-dataset.png`、`classification/create-filter-set.png` 及 `summary.json`。
+
+## DAM 規格書案例
+
+直接執行 `python main.py`，或在測試台勾選報表查詢、資料分類及排程與告警，即會執行各分類的 DAM 規格案例。使用命令列指定分類時，加上 `--dam-spec` 即可一併執行。新增案例依據 [DAM+ 測試規格書](https://app.notion.com/p/DAM-4327efec525380a3b46dfcb06aa8018d?source=copy_link)。
+
+| 分類 | 驗證內容 |
+| --- | --- |
+| 報表查詢 | 複製 SQL 執行報表，核對 `(copy)` 和成功提示，補齊人、事、時、地、物欄位後重新開啟。以相同的固定起訖時間測試欄位加減號、自訂條件、資料集 `IN SET`／`NOT IN SET`、條件集、修改引用值、移除後回到基準，以及儲存後重開。 |
+| 資料分類 | 從 DAM 下拉選單讀取五個分類的欄位，逐欄建立帶當次時間戳記的資料集，重新開啟核對欄位。另檢查切換欄位時清空前一個欄位的選取值。 |
+| 排程與告警 | 週期性及一次性排程各填寫一張草稿，核對排程設定、CSV 發送設定、接收者及總覽後取消。實際儲存寄送排程、啟用、執行及歷史紀錄驗證會列為略過。 |
+
+報表先查固定的 15 分鐘，查無資料時延長至同一結束時間的 24 小時。每個欄位需要至少一筆應命中及一筆應排除的紀錄，測試會優先驗證「資料庫客戶端 PORT」。比較時核對查詢回應及畫面總筆數，也逐筆比對報表紀錄識別值。同筆數但紀錄不同、後端回報分片失敗或查詢逾時，皆會判為失敗。測資不足、超過 500 筆逐筆核對上限，或規格尚未定義的空值行為，會在 `summary.json` 的子案例明細標示原因。
+
+規格書案例會在清理時核對測試資料的名稱及識別碼。摘要中的 `data.checks` 記錄個別斷言與清理結果，操作成功提示會依序截圖。已執行的略過案例也會保留當時的頁面截圖，原因會顯示在案例明細。規格書的「建立簽核設定」目前只有章節標題，簽核仍使用既有的草稿案例。
 
 ## 原有的錄製工具筆記
 
