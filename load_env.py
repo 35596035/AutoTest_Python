@@ -1,4 +1,5 @@
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,8 +21,12 @@ class Config:
     TEST_PWD: str = field(repr=False)
     TEST_CH_PWD: str = field(repr=False)
 
+def app_directory() -> Path:
+    return Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+
+
 def env_path() -> Path:
-    return Path(__file__).resolve().parent / os.getenv("ENV_FILE", ".env")
+    return app_directory() / os.getenv("ENV_FILE", ".env")
 
 
 def env_defaults() -> dict[str, str]:
