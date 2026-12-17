@@ -1,6 +1,8 @@
 import argparse
 import json
+import os
 import re
+import sys
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -14,11 +16,14 @@ from playwright.sync_api import Error, Locator, Page, Playwright, Response, expe
 
 
 USERNAME_SELECTOR = 'input[name="username"]'
+RECIPIENT_ACCOUNT_ENV = "DAM_RECIPIENT_ACCOUNT"
+recipient_account_for_run: ContextVar[str] = ContextVar("recipient_account_for_run", default="")
 STATUS_MESSAGES = {
-    "create": re.compile(r"(?:創建|建立|新增|儲存)[^\n。]{0,20}成功|成功(?:創建|建立|新增|儲存)"),
+    "create": re.compile(r"(?:創建|建立|新增|儲存|複製)[^\n。]{0,20}成功|成功(?:創建|建立|新增|儲存|複製)"),
+    "update": re.compile(r"(?:更新|編輯|儲存)[^\n。]{0,20}成功|成功(?:更新|編輯|儲存)"),
     "delete": re.compile(r"刪除[^\n。]{0,20}成功|成功刪除"),
 }
-operation_screenshot_recorder: ContextVar[Callable[[str, bool], None] | None] = ContextVar(
+operation_screenshot_recorder: ContextVar[Callable[[str, bool, Page | None], None] | None] = ContextVar(
     "operation_screenshot_recorder", default=None,
 )
 
@@ -32,7 +37,15 @@ class Case:
 
 
 class CaseSkipped(Exception):
-    pass
+    def __init__(self, detail: str, data: dict[str, object] | None = None):
+        super().__init__(detail)
+        self.data = data
+
+
+class CaseFailed(AssertionError):
+    def __init__(self, detail: str, data: dict[str, object]):
+        super().__init__(detail)
+        self.data = data
 
 
 def button(scope: Page | Locator, name: str | re.Pattern) -> Locator:
@@ -165,7 +178,63 @@ def open_sql_report(page: Page) -> Locator:
     return time_column
 
 
-def refresh_query(page: Page, endpoint: str, label: str) -> None:
+def api_failure(body: object) -> str | None:
+    if not isinstance(body, dict):
+        return None
+    for key in ("error", "errors"):
+        value = body.get(key)
+        if value:
+            if isinstance(value, dict):
+                return str(value.get("reason") or value.get("message") or value.get("type") or key)
+            return str(value)
+    shards = body.get("_shards")
+    if isinstance(shards, dict) and shards.get("failed"):
+        return f"部分分片查詢失敗（{shards['failed']}）"
+    if body.get("timed_out") is True:
+        return "後端查詢逾時"
+    status = body.get("status")
+    message = body.get("message") or body.get("detail")
+    if (
+        body.get("success") is False
+        or isinstance(status, int) and status >= 400
+        or status in ("error", "failed", "failure")
+        or isinstance(message, str) and "all shards failed" in message.lower()
+    ):
+        return str(message or status or "success=false")
+    for key in ("data", "result", "response"):
+        failure = api_failure(body.get(key))
+        if failure:
+            return failure
+    responses = body.get("responses")
+    if isinstance(responses, list):
+        for item in responses:
+            failure = api_failure(item)
+            if failure:
+                return failure
+    return None
+
+
+def checked_response(response: Response, label: str, *, require_json: bool = False) -> object:
+    content_type = response.headers.get("content-type", "").lower()
+    is_json = re.search(r"(?:/|\+)json(?:\s*;|$)", content_type)
+    if not response.ok and not is_json:
+        raise AssertionError(f"{label}回應 HTTP {response.status}")
+    if require_json and not is_json:
+        raise AssertionError(f"{label}預期為 JSON，收到 {content_type or '未知內容類型'}")
+    if not is_json or response.status == 204:
+        return None
+    try:
+        body = response.json()
+    except ValueError as error:
+        raise AssertionError(f"{label}回應無法解析為 JSON") from error
+    failure = api_failure(body)
+    if failure or not response.ok:
+        detail = f"（{failure[:500]}）" if failure else ""
+        raise AssertionError(f"{label}回應 HTTP {response.status}{detail}")
+    return body
+
+
+def refresh_query(page: Page, endpoint: str, label: str) -> object:
     refresh = icon_button(page, "RestartAltOutlinedIcon")
 
     def matches(response: Response) -> bool:
@@ -173,15 +242,15 @@ def refresh_query(page: Page, endpoint: str, label: str) -> None:
 
     with page.expect_response(matches, timeout=20_000) as query:
         refresh.click()
-    response = query.value
-    if not response.ok:
-        raise AssertionError(f"{label}查詢回應 HTTP {response.status}")
+    body = checked_response(query.value, f"{label}查詢", require_json=endpoint == "/api/search")
     expect(refresh).to_be_enabled(timeout=20_000)
+    return body
 
 
-def refresh_report(page: Page, result: Locator) -> None:
-    refresh_query(page, "/api/search", "報表")
+def refresh_report(page: Page, result: Locator) -> object:
+    body = refresh_query(page, "/api/search", "報表")
     expect(result).to_be_visible(timeout=20_000)
+    return body
 
 
 def select_thirty_minutes(page: Page) -> None:
@@ -201,26 +270,51 @@ def check_report_preset(page: Page) -> None:
 
 def check_report_range(page: Page) -> None:
     time_column = open_sql_report(page)
-    button(content(page), RELATIVE_TIME).click()
+    select_report_range(page, timedelta(days=1))
+    refresh_report(page, time_column)
+
+
+def select_report_range(
+    page: Page, duration: timedelta, *, end: str | None = None,
+) -> tuple[str, str]:
+    time_button = re.compile(rf"(?:{RELATIVE_TIME.pattern})|^\d{{4}}\/\d{{2}}\/\d{{2}} .* - .*")
+    button(content(page), time_button).click()
     page.get_by_role("tab", name="指定時間段", exact=True).click()
     button(page, "絕對時間").click()
     field = page.get_by_role("textbox", name="YYYY/MM/DD hh:mm", exact=True)
-    end = field.input_value()
+    current_end = field.input_value()
+    end = end or current_end
     try:
         end_time = datetime.strptime(end, DATE_FORMAT)
     except ValueError as error:
         raise AssertionError(f"日期欄位格式不符，預期 YYYY/MM/DD hh:mm，實際為 {end!r}") from error
-    start = (end_time - timedelta(days=1)).strftime(DATE_FORMAT)
+    start = (end_time - duration).strftime(DATE_FORMAT)
     field.fill(start)
     field.press("Tab")
     expect(button(page, start)).to_be_visible()
     button(page, "套用").click()
     expect(button(content(page), f"{start} - {end}")).to_be_visible()
-    refresh_report(page, time_column)
+    return start, end
 
 
 def report_field_list(area: Locator, heading: str) -> Locator:
     return area.get_by_text(heading, exact=True).locator("xpath=following-sibling::*[1]")
+
+
+def select_report_field_group(area: Locator, group: str) -> None:
+    for category in REPORT_FIELD_GROUPS:
+        toggle = button(area, category)
+        target = "true" if category == group else "false"
+        if toggle.get_attribute("aria-pressed") != target:
+            toggle.click()
+            expect(toggle).to_have_attribute("aria-pressed", target)
+
+
+def add_report_field(page: Page, available: Locator, selected: Locator, field: str) -> None:
+    row = available.get_by_text(field, exact=True).locator("xpath=..")
+    row.hover()
+    row.get_by_role("button").filter(has=page.get_by_test_id("AddIcon")).click()
+    expect(selected.get_by_text(field, exact=True)).to_be_visible()
 
 
 def select_random_report_fields(page: Page) -> dict[str, str]:
@@ -230,21 +324,12 @@ def select_random_report_fields(page: Page) -> dict[str, str]:
     labels = available.locator("span.MuiTypography-root")
     fields = {}
     for group in REPORT_FIELD_GROUPS:
-        for category in REPORT_FIELD_GROUPS:
-            toggle = button(area, category)
-            target = "true" if category == group else "false"
-            if toggle.get_attribute("aria-pressed") != target:
-                toggle.click()
-                expect(toggle).to_have_attribute("aria-pressed", target)
-
+        select_report_field_group(area, group)
         candidates = [label.strip() for label in labels.all_text_contents() if label.strip()]
         if not candidates:
             raise AssertionError(f"「{group}」分類沒有可選欄位")
         field = choice(candidates)
-        row = available.get_by_text(field, exact=True).locator("xpath=..")
-        row.hover()
-        row.get_by_role("button").filter(has=page.get_by_test_id("AddIcon")).click()
-        expect(selected.get_by_text(field, exact=True)).to_be_visible()
+        add_report_field(page, available, selected, field)
         fields[group] = field
     return fields
 
@@ -443,28 +528,39 @@ def show_classification_result(page: Page, title: str, list_route: str) -> None:
     search_classification(page, title, list_route)
 
 
-def check_dataset_creation(page: Page) -> dict[str, object]:
-    area = open_new_classification(page, "資料集", "/value-set/create")
+def choose_dataset_field(page: Page, area: Locator, name: str) -> None:
     field = area.locator(DATASET_FIELD_SELECTOR)
-    field.click()
-    page.get_by_role("option", name=CLASSIFICATION_FIELD, exact=True).click()
+    if field.inner_text() != name:
+        field.click()
+        page.get_by_role("option", name=name, exact=True).click()
     confirm = button(page.get_by_role("dialog", name="切換欄位", exact=True), "確認")
-    add_custom = button(area, "新增自訂資料")
-    expect(confirm.or_(add_custom).first).to_be_visible()
+    selected = field.filter(has_text=re.compile(rf"^{re.escape(name)}$"))
+    expect(confirm.or_(selected).first).to_be_visible()
     if confirm.is_visible():
         confirm.click()
-    expect(field).to_have_text(CLASSIFICATION_FIELD)
+    expect(field).to_have_text(name)
 
-    add_custom.click()
-    custom = page.get_by_role("textbox", name="輸入字串", exact=True)
-    custom.fill(DATASET_CUSTOM_VALUE)
+
+def add_dataset_value(page: Page, area: Locator, value: str) -> None:
+    button(area, "新增自訂資料").click()
+    custom = page.get_by_role("textbox", name=re.compile(r"^輸入(?:字串|數字|整數|值)$")).or_(
+        page.get_by_role("spinbutton", name=re.compile(r"輸入")),
+    )
+    custom.fill(value)
     custom.locator("xpath=../../..").get_by_role("button").filter(
         has=page.get_by_test_id("AddIcon")
     ).click()
     if custom.is_visible():
         page.keyboard.press("Escape")
     expect(custom).to_be_hidden()
-    expect(area.get_by_text(DATASET_CUSTOM_VALUE, exact=True)).to_be_visible()
+    expect(area.get_by_text(value, exact=True).last).to_be_visible()
+
+
+def check_dataset_creation(page: Page) -> dict[str, object]:
+    area = open_new_classification(page, "資料集", "/value-set/create")
+    choose_dataset_field(page, area, CLASSIFICATION_FIELD)
+    add_dataset_value(page, area, DATASET_CUSTOM_VALUE)
+    field = area.locator(DATASET_FIELD_SELECTOR)
 
     title = f"自動化測試資料集-{datetime.now():%Y%m%d-%H%M%S-%f}"
     name = area.get_by_role("textbox", name="資料集名稱", exact=True)
@@ -519,14 +615,15 @@ def crud_row(page: Page, grid: Locator, title: str) -> Locator:
     )
 
 
-def capture_operation_screenshot(operation: str, *, has_toast: bool) -> None:
+def capture_operation_screenshot(operation: str, *, has_toast: bool, page: Page | None = None) -> None:
     record_screenshot = operation_screenshot_recorder.get()
     if record_screenshot:
-        record_screenshot(operation, has_toast)
+        record_screenshot(operation, has_toast, page)
 
 
 def save_change(
-    page: Page, trigger: Locator, endpoint: str, methods: tuple[str, ...], *, capture_toast: bool = True,
+    page: Page, trigger: Locator, endpoint: str, methods: tuple[str, ...], *,
+    capture_toast: bool = True, capture_update: bool = False,
 ) -> None:
     def matches(response: Response) -> bool:
         path = urlsplit(response.url).path
@@ -543,8 +640,10 @@ def save_change(
         raise AssertionError(f"{method} {endpoint} 回應 HTTP {response.status}")
 
     operation = {"POST": "create", "DELETE": "delete"}.get(method)
+    if capture_update and method in ("PUT", "PATCH"):
+        operation = "update"
     if operation and capture_toast:
-        capture_operation_screenshot(operation, has_toast=True)
+        capture_operation_screenshot(operation, has_toast=True, page=page)
 
 
 def rename_report(page: Page, row: Locator, title: str) -> None:
@@ -698,7 +797,92 @@ def check_schedule_draft(page: Page) -> None:
     expect_route(page, "/schedule/list")
 
 
-def check_alert_draft(page: Page, *, label: str, route: str, periodic: bool) -> None:
+def select_application_systems(page: Page, area: Locator) -> list[str]:
+    field = area.get_by_placeholder("選擇應用系統", exact=True)
+    expect(field).to_be_visible()
+    field_id = field.get_attribute("id")
+    control = area.locator(f"[id={json.dumps(field_id)}]") if field_id else field
+    picker = control.locator("xpath=ancestor::*[contains(@class, 'MuiAutocomplete-root')][1]")
+    menu = page.get_by_role("listbox")
+    empty = page.locator(".MuiAutocomplete-noOptions:visible")
+
+    def open_options() -> None:
+        if not menu.is_visible():
+            control.click()
+        expect(menu.or_(empty).first).to_be_visible()
+
+    def selection(name: str) -> Locator:
+        chip = picker.get_by_text(name, exact=True).and_(picker.locator(".MuiChip-root, .MuiChip-label"))
+        return (
+            menu.get_by_role("option", name=name, exact=True, selected=True)
+            .or_(chip)
+            .or_(control.and_(area.locator(f"input[value={json.dumps(name, ensure_ascii=False)}]")))
+        ).filter(visible=True)
+
+    try:
+        open_options()
+        labels = menu.get_by_role("option", disabled=False).all_text_contents()
+        systems = [name for label in labels if (name := label.strip()) and name not in ("全選", "全部", "全部選取")]
+        if not systems:
+            raise CaseSkipped("測資不足，新增表單沒有可選擇的應用系統")
+        for system in systems:
+            selected = selection(system)
+            if not selected.first.is_visible():
+                open_options()
+                if not selected.first.is_visible():
+                    menu.get_by_role("option", name=system, exact=True, disabled=False).click()
+                if not selected.first.is_visible():
+                    open_options()
+            expect(selected.first, f"「{system}」應已選為應用系統").to_be_visible()
+        return systems
+    finally:
+        if menu.is_visible() or empty.is_visible():
+            page.keyboard.press("Escape")
+
+
+def select_test_recipient(page: Page, area: Locator, account: str) -> None:
+    button(area, "選擇接收者").click()
+    dialog = page.get_by_role("dialog", name="選擇接收者", exact=True)
+    expect(dialog).to_be_visible()
+    entries = dialog.get_by_role("row").or_(dialog.get_by_role("listitem")).or_(dialog.locator("label"))
+    checkboxes = dialog.get_by_role("checkbox", name=account, exact=True).or_(
+        entries.filter(has=page.get_by_text(account, exact=True)).get_by_role("checkbox"),
+    )
+    chip = button(dialog, account).and_(dialog.locator(".MuiChip-root"))
+    candidates = checkboxes.or_(chip)
+    try:
+        search = dialog.get_by_placeholder("搜尋", exact=True)
+        if not candidates.count() and search.is_visible():
+            search.fill(account)
+        try:
+            expect(candidates).to_have_count(1, timeout=6_000)
+        except AssertionError as error:
+            capture_operation_screenshot("接收者搜尋結果", has_toast=False)
+            if not candidates.count():
+                raise CaseSkipped(f"測資不足，接收者清單找不到帳號「{account}」") from error
+            raise AssertionError(f"接收者清單有多筆符合帳號「{account}」") from error
+        use_chip = chip.is_visible()
+        if use_chip:
+            capture_operation_screenshot("接收者清單", has_toast=False)
+            chip.click()
+        else:
+            checkboxes.check()
+            expect(checkboxes).to_be_checked()
+            capture_operation_screenshot("接收者已勾選", has_toast=False)
+        button(dialog, re.compile(r"^確[認定]$")).click()
+        expect(dialog).to_be_hidden()
+        if use_chip:
+            confirmed = area.get_by_role("listitem").filter(has=page.get_by_text(account, exact=True))
+            expect(confirmed).to_be_visible()
+            capture_operation_screenshot("接收者已選取", has_toast=False)
+    finally:
+        if dialog.is_visible():
+            button(dialog, "取消").click()
+
+
+def check_alert_draft(
+    page: Page, *, label: str, route: str, periodic: bool,
+) -> dict[str, object] | None:
     open_menu(page, "排程與告警", label)
     area = content(page)
     button(area, "新增").click()
@@ -710,7 +894,8 @@ def check_alert_draft(page: Page, *, label: str, route: str, periodic: bool) -> 
     level = button(area, "低")
     level.click()
     expect(level).to_have_attribute("aria-pressed", "true")
-    expect(area.get_by_role("tab", name="發送設定", exact=True)).to_be_visible()
+    delivery = area.get_by_role("tab", name="發送設定", exact=True)
+    expect(delivery).to_be_visible()
     if periodic:
         expect(area.get_by_role("table").get_by_role("row")).to_have_count(4)
     else:
@@ -719,6 +904,23 @@ def check_alert_draft(page: Page, *, label: str, route: str, periodic: bool) -> 
             has=page.get_by_text(CLASSIFICATION_FIELD, exact=True)
         ).drag_to(group)
         expect(group.locator("xpath=..").get_by_role("combobox")).to_have_text("IS")
+
+    account = recipient_account_for_run.get()
+    if account:
+        settings = area.get_by_role("tab", name="告警設定", exact=True)
+        expect(settings).to_have_attribute("aria-selected", "true")
+        if not area.get_by_placeholder("選擇應用系統", exact=True).is_visible():
+            raise CaseSkipped(f"「{label}」的告警設定未提供應用系統選項，無法依應用系統選取測試接收者")
+        systems = select_application_systems(page, area)
+        capture_operation_screenshot("告警設定", has_toast=False)
+        delivery.click()
+        expect(delivery).to_have_attribute("aria-selected", "true")
+        data = {"applications": systems, "recipient_account": account}
+        try:
+            select_test_recipient(page, area, account)
+        except CaseSkipped as error:
+            raise CaseSkipped(str(error), data) from error
+        return data
 
 
 def check_approval_draft(page: Page) -> None:
@@ -743,6 +945,12 @@ def check_event_history_status(page: Page) -> None:
         page.get_by_role("option", name=option, exact=True).click()
         expect(status).to_have_text(option)
         expect(area.get_by_role("grid").get_by_role("columnheader", name="狀態", exact=True)).to_be_visible()
+
+
+def check_dam_spec(page: Page, case: str) -> dict[str, object]:
+    from dam_spec import CHECKS
+
+    return CHECKS[case](page)
 
 
 CATEGORIES: dict[str, tuple[str, tuple[Case, ...]]] = {
@@ -771,6 +979,9 @@ CATEGORIES: dict[str, tuple[str, tuple[Case, ...]]] = {
             check_crud_lifecycle, create=check_report_creation, name_key="report_name",
             route="/report-list", endpoint="/api/qrys", rename=rename_report,
         ), "--crud"),
+        Case("dam-report-filters", "規格書｜複製報表、套用條件與核對查詢結果", partial(
+            check_dam_spec, case="reports",
+        ), "--dam-spec"),
     )),
     "charts": ("統計圖表", (
         Case("sql-trend", "搜尋並開啟資料庫 SQL 執行次數趨勢圖", check_chart),
@@ -795,6 +1006,9 @@ CATEGORIES: dict[str, tuple[str, tuple[Case, ...]]] = {
             route="/filter-set/list", endpoint="/api/filterSet",
             rename=partial(rename_classification, field_name="請輸入", endpoint="/api/filterSet"),
         ), "--crud"),
+        Case("dam-dataset-fields", "規格書｜DAM 五類全欄位資料集與欄位切換", partial(
+            check_dam_spec, case="datasets",
+        ), "--dam-spec"),
     )),
     "regulations": ("法規", (
         navigation_case("regulations", "/regulation/list", "法規", title="法規清單"),
@@ -806,6 +1020,12 @@ CATEGORIES: dict[str, tuple[str, tuple[Case, ...]]] = {
     "alerts": ("排程與告警", (
         navigation_case("schedules", "/schedule/list", "排程與告警", "排程"),
         Case("schedule-draft", "切換排程類型並取消新增", check_schedule_draft),
+        Case("dam-periodic-schedule", "規格書｜週期性排程設定與發送總覽", partial(
+            check_dam_spec, case="periodic-schedule",
+        ), "--dam-spec"),
+        Case("dam-once-schedule", "規格書｜一次性排程設定與發送總覽", partial(
+            check_dam_spec, case="once-schedule",
+        ), "--dam-spec"),
         navigation_case("periodic-alerts", "/periodic-alert/list", "排程與告警", "週期告警"),
         Case("periodic-alert-draft", "填寫週期告警草稿並核對執行時間預覽", partial(
             check_alert_draft, label="週期告警", route="/periodic-alert/create", periodic=True,
@@ -840,6 +1060,8 @@ def run_cases(
     create_chart: bool = False,
     create_classification: bool = False,
     crud: bool = False,
+    dam_spec: bool = False,
+    recipient_account: str = "",
 ) -> int:
     start_url = page.url
     enabled = {
@@ -847,6 +1069,7 @@ def run_cases(
         "--create-chart": create_chart,
         "--create-classification": create_classification,
         "--crud": crud,
+        "--dam-spec": dam_spec,
     }
     results = []
     for key in categories:
@@ -854,6 +1077,7 @@ def run_cases(
         print(f"\n【{category}】", flush=True)
         for case in cases:
             result = {"category": category, "id": f"{key}/{case.id}", "name": case.name}
+            case_enabled = case.required_option is None or enabled[case.required_option]
             results.append(result)
             page_errors: list[str] = []
             status_screenshots: dict[str, str] = {}
@@ -863,33 +1087,44 @@ def run_cases(
             def record_page_error(error: Error) -> None:
                 page_errors.append(str(error))
 
-            def record_operation(operation: str, has_toast: bool) -> None:
+            def record_operation(operation: str, has_toast: bool, source: Page | None) -> None:
                 kind = "status" if has_toast else "result"
-                screenshot = Path(key) / f"{case.id}-{operation}-{kind}.png"
+                screenshots = status_screenshots if has_toast else result_screenshots
+                sequence = 1
+                label = operation
+                while label in screenshots or f"{label}-{kind}" in operation_screenshot_errors:
+                    sequence += 1
+                    label = f"{operation}-{sequence}"
+                screenshot = Path(key) / f"{case.id}-{label}-{kind}.png"
+                screen = source or page
                 try:
                     if has_toast:
-                        toast = page.get_by_role("alert").filter(has_text=STATUS_MESSAGES[operation]).last
+                        toast = screen.get_by_role("alert").filter(has_text=STATUS_MESSAGES[operation]).last
                         expect(toast).to_be_in_viewport(ratio=0.9, timeout=8_000)
                     (output_dir / screenshot).parent.mkdir(parents=True, exist_ok=True)
-                    page.screenshot(path=output_dir / screenshot, timeout=5_000)
+                    screen.screenshot(path=output_dir / screenshot, timeout=5_000)
                 except (AssertionError, Error, OSError) as error:
-                    operation_screenshot_errors[f"{operation}-{kind}"] = str(error).strip()
+                    operation_screenshot_errors[f"{label}-{kind}"] = str(error).strip()
                 else:
-                    screenshots = status_screenshots if has_toast else result_screenshots
-                    screenshots[operation] = screenshot.as_posix()
+                    screenshots[label] = screenshot.as_posix()
 
             page.on("pageerror", record_page_error)
             screenshot_token = operation_screenshot_recorder.set(record_operation)
+            recipient_token = recipient_account_for_run.set(recipient_account)
             try:
-                if case.required_option and not enabled[case.required_option]:
-                    raise CaseSkipped(f"使用 {case.required_option} 執行此新增案例")
+                if not case_enabled:
+                    raise CaseSkipped(f"使用 {case.required_option} 執行此案例")
                 page.goto(start_url, wait_until="domcontentloaded")
                 expect(button(sidebar(page), "首頁")).to_be_visible()
                 data = case.action(page)
             except CaseSkipped as error:
                 result.update(status="SKIP", detail=str(error))
+                if error.data:
+                    result["data"] = error.data
             except (AssertionError, Error) as error:
                 result.update(status="FAIL", detail=str(error).strip())
+                if isinstance(error, CaseFailed):
+                    result["data"] = error.data
                 if page_errors:
                     result["page_errors"] = page_errors
             else:
@@ -897,6 +1132,7 @@ def run_cases(
                 if data:
                     result["data"] = data
             finally:
+                recipient_account_for_run.reset(recipient_token)
                 operation_screenshot_recorder.reset(screenshot_token)
                 page.remove_listener("pageerror", record_page_error)
 
@@ -907,15 +1143,14 @@ def run_cases(
             if operation_screenshot_errors:
                 result["operation_screenshot_errors"] = operation_screenshot_errors
                 if result["status"] == "PASS":
-                    result.update(status="FAIL", detail="新增或刪除截圖取得失敗，詳見 operation_screenshot_errors。")
+                    result.update(status="FAIL", detail="操作截圖取得失敗，詳見 operation_screenshot_errors。")
 
-            can_capture = not page.is_closed() and not page.locator(USERNAME_SELECTOR).is_visible()
-            if result["status"] != "SKIP" and can_capture:
+            if case_enabled and not page.is_closed() and not page.locator(USERNAME_SELECTOR).is_visible():
                 screenshot = Path(key) / f"{case.id}.png"
-                (output_dir / screenshot).parent.mkdir(parents=True, exist_ok=True)
                 try:
+                    (output_dir / screenshot).parent.mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=output_dir / screenshot, full_page=True, timeout=5_000)
-                except Error as error:
+                except (Error, OSError) as error:
                     result["screenshot_error"] = str(error).splitlines()[0]
                 else:
                     result["screenshot"] = screenshot.as_posix()
@@ -948,6 +1183,8 @@ def run(
     create_chart: bool = False,
     create_classification: bool = False,
     crud: bool = False,
+    dam_spec: bool = False,
+    recipient_account: str = "",
 ) -> int:
     from load_env import load_config
 
@@ -973,6 +1210,8 @@ def run(
                 create_report=create_report, create_chart=create_chart,
                 create_classification=create_classification,
                 crud=crud,
+                dam_spec=dam_spec,
+                recipient_account=recipient_account,
             )
         finally:
             context.close()
@@ -980,17 +1219,22 @@ def run(
         browser.close()
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DAM+ 網頁功能點擊測試")
     parser.add_argument("--list", action="store_true", help="列出功能分類與測試案例")
-    parser.add_argument("--category", action="append", choices=CATEGORIES, help="指定分類，可重複使用。預設包含新增、編輯與刪除測試")
+    parser.add_argument("--category", action="append", choices=CATEGORIES, help="指定分類，可重複使用。省略時執行完整測試")
     parser.add_argument("--create-report", action="store_true", help="指定報表分類時，一併執行新增報表")
     parser.add_argument("--create-chart", action="store_true", help="指定圖表分類時，一併執行新增圖表")
     parser.add_argument("--create-classification", action="store_true", help="指定資料分類時，一併執行新增資料集與條件集")
     parser.add_argument("--crud", action="store_true", help="指定分類時，一併驗證臨時測試資料的新增、編輯與刪除")
+    parser.add_argument("--dam-spec", action="store_true", help="執行 DAM 規格書的報表、資料集及排程案例")
+    parser.add_argument(
+        "--recipient-account", default=os.environ.get(RECIPIENT_ACCOUNT_ENV, ""),
+        help="指定排程與告警發送設定中的測試接收者帳號或 Email",
+    )
     parser.add_argument("--output", type=Path, help="指定截圖及測試結果的輸出資料夾")
     parser.add_argument("--login-timeout", type=int, default=180, help="手動登入等待秒數，預設 180")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.login_timeout <= 0:
         parser.error("--login-timeout 必須大於 0")
 
@@ -1005,7 +1249,9 @@ def main() -> int:
                 print(f"  {case.name}{option}")
         return 0
 
-    output_dir = args.output or Path(__file__).resolve().parent / "screenshots" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    from load_env import app_directory
+
+    output_dir = args.output or app_directory() / "screenshots" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     try:
         with sync_playwright() as playwright:
             return run(
@@ -1014,6 +1260,8 @@ def main() -> int:
                 create_chart=full_suite or args.create_chart,
                 create_classification=full_suite or args.create_classification,
                 crud=full_suite or args.crud,
+                dam_spec=full_suite or args.dam_spec,
+                recipient_account=args.recipient_account.strip(),
             )
     except (AssertionError, Error, KeyError, OSError) as error:
         print(f"測試執行中止。{str(error).strip().splitlines()[0]}")
@@ -1021,4 +1269,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("main", sys.modules[__name__])
     raise SystemExit(main())

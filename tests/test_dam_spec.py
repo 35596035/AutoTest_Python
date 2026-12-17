@@ -1,0 +1,80 @@
+import unittest
+from types import SimpleNamespace
+
+from dam_spec import Snapshot, expected_ids, intersection_sample, samples, verify_result
+from main import CaseSkipped, checked_response
+
+
+class QueryResponseTests(unittest.TestCase):
+    def test_http_200_with_partial_shard_failure_fails(self):
+        response = SimpleNamespace(
+            ok=True, status=200, headers={"content-type": "application/json; charset=utf-8"},
+            json=lambda: {"data": {"_shards": {"failed": 1}}},
+        )
+        with self.assertRaisesRegex(AssertionError, "分片查詢失敗"):
+            checked_response(response, "報表查詢", require_json=True)
+
+    def test_http_200_with_search_error_fails(self):
+        response = SimpleNamespace(
+            ok=True, status=200, headers={"content-type": "application/json"},
+            json=lambda: {"result": {"error": {"reason": "all shards failed"}}},
+        )
+        with self.assertRaisesRegex(AssertionError, "all shards failed"):
+            checked_response(response, "報表查詢", require_json=True)
+
+    def test_http_error_with_json_body_preserves_reason(self):
+        response = SimpleNamespace(
+            ok=False, status=500, headers={"content-type": "application/json"},
+            json=lambda: {"message": "all shards failed"},
+        )
+        with self.assertRaisesRegex(AssertionError, "HTTP 500.*all shards failed"):
+            checked_response(response, "報表查詢", require_json=True)
+
+    def test_query_treats_login_html_as_failure(self):
+        response = SimpleNamespace(ok=True, status=200, headers={"content-type": "text/html"})
+        with self.assertRaisesRegex(AssertionError, "預期為 JSON"):
+            checked_response(response, "報表查詢", require_json=True)
+
+    def test_zero_hits_is_valid_query_result(self):
+        payload = {"hits": [], "count": 0}
+        response = SimpleNamespace(
+            ok=True, status=200, headers={"content-type": "application/json"}, json=lambda: payload,
+        )
+        self.assertEqual(checked_response(response, "報表查詢", require_json=True), payload)
+
+
+class ReportResultTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Snapshot(4, {"a": {"PORT": "123"}, "b": {"PORT": "124"}, "c": {"PORT": ""}, "d": {}})
+
+    def test_equal_count_with_different_records_fails(self):
+        with self.assertRaisesRegex(AssertionError, "缺少 1 筆.*多出 1 筆"):
+            verify_result(Snapshot(1, {"b": {}}), {"a"})
+
+    def test_exclusion_uses_only_records_with_a_value(self):
+        self.assertEqual(samples(self.base, "PORT"), ("123", "124"))
+        self.assertEqual(expected_ids(self.base, "PORT", "123", equal=True), {"a"})
+        self.assertEqual(expected_ids(self.base, "PORT", "123", equal=False), {"b"})
+        result = verify_result(Snapshot(2, {"b": {}, "c": {}}), {"b"}, ignore={"c", "d"})
+        self.assertEqual(result["verified_total"], 1)
+        self.assertEqual(result["report_total"], 2)
+
+    def test_absent_or_single_value_is_insufficient(self):
+        for baseline in (Snapshot(0, {}), Snapshot(1, {"a": {"PORT": "123"}})):
+            with self.subTest(baseline=baseline):
+                with self.assertRaisesRegex(CaseSkipped, "測資不足"):
+                    samples(baseline, "PORT")
+
+    def test_intersection_requires_independent_and_shared_matches(self):
+        baseline = Snapshot(3, {
+            "a": {"port": "1521", "user": "a"},
+            "b": {"port": "1521", "user": "b"},
+            "c": {"port": "1522", "user": "a"},
+        })
+        self.assertEqual(intersection_sample(baseline, ["user"], "port", {"a", "b"}), ("user", "a", {"a", "c"}))
+        with self.assertRaisesRegex(CaseSkipped, "測資不足"):
+            intersection_sample(baseline, ["user"], "port", {"a"})
+
+
+if __name__ == "__main__":
+    unittest.main()
