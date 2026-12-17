@@ -36,24 +36,23 @@
             </label>
           {% endfor %}
         </div>
+        <p class="help">所選分類會執行對應的新增、編輯、刪除與 DAM 規格測試。</p>
       </fieldset>
-      <fieldset>
-        <legend>資料異動案例</legend>
-        <div class="options">
-          {% for key, name in test_options.items() %}
-            <label class="choice">
-              <input type="checkbox" name="option" value="{{ key }}" {% if key in options %}checked{% endif %}>
-              <span>{{ name }}</span>
-            </label>
-          {% endfor %}
-        </div>
-      </fieldset>
+      <div class="recipient-settings" id="recipient-settings" {% if 'alerts' not in selected %}hidden{% endif %}>
+        <label class="field" for="recipient-account">
+          <span>排程與告警的測試接收者 <small>選填</small></span>
+          <input id="recipient-account" name="recipient_account" type="text"
+            value="{{ values.get('recipient_account', '') }}" autocomplete="off" spellcheck="false"
+            aria-describedby="recipient-help" {% if 'alerts' not in selected %}disabled{% endif %}>
+        </label>
+        <p class="help" id="recipient-help">請填寫接收者清單上的帳號或 Email。測試會先選擇應用系統，再查找接收者。留白時，排程會沿用登入帳號。</p>
+      </div>
       <div class="form-actions"><button class="primary" type="submit">開始測試</button></div>
     </form>
     <section class="panel history" id="history" aria-labelledby="history-title">
       <div class="history-heading">
         <h2 id="history-title">執行紀錄</h2>
-        <span class="muted">{{ runs|length }} 筆</span>
+        <span class="muted">保留 {{ retention_days }} 天 · {{ runs|length }} 筆</span>
       </div>
       {% if runs %}
         <ul class="history-list">

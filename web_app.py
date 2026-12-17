@@ -1,6 +1,9 @@
+import argparse
 import json
+import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -11,25 +14,21 @@ from urllib.parse import urlsplit
 
 from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
 
-from load_env import ENV_FIELDS, env_defaults
-from main import CATEGORIES
+from load_env import ENV_FIELDS, app_directory, env_defaults
+from main import CATEGORIES, RECIPIENT_ACCOUNT_ENV
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 RUN_MARKER = "web-run.json"
 SUMMARY = "summary.json"
+DEFAULT_RETENTION_DAYS = 7
+logger = logging.getLogger(__name__)
 FIELD_LABELS = {
     "BASE_URL": "測試站台網址",
     "TEST_USERNAME": "測試帳號",
     "TEST_PASSWORD": "測試密碼",
     "TEST_CHANGE_PASSWORD": "變更用密碼",
-}
-TEST_OPTIONS = {
-    "--create-report": "新增並保留測試報表",
-    "--create-chart": "新增並保留測試圖表",
-    "--create-classification": "新增並保留測試資料集及條件集",
-    "--crud": "新增、編輯及刪除臨時測試資料",
 }
 CASE_STATES = {"PASS": "通過", "FAIL": "失敗", "SKIP": "略過"}
 RUN_STATES = {
@@ -81,18 +80,24 @@ def screenshots(case: dict):
         if isinstance(files, dict):
             for operation, path in files.items():
                 if isinstance(path, str):
-                    label = {"create": "新增", "update": "編輯", "delete": "刪除"}.get(operation, operation)
+                    action, _, sequence = operation.partition("-")
+                    label = {"create": "新增", "update": "編輯", "delete": "刪除"}.get(action, action)
+                    if sequence:
+                        label = f"{label} {sequence}"
                     yield f"{label} · {kind}", path
 
 
 class TestRuns:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, retention_days: int = DEFAULT_RETENTION_DAYS):
+        if retention_days < 1:
+            raise ValueError("執行紀錄保留天數必須大於 0")
         self.root = root.resolve()
+        self.retention_days = retention_days
         self.lock = Lock()
         self.active_id = None
         self.phase = None
 
-    def start(self, environment: dict[str, str], categories: list[str], options: list[str]) -> str | None:
+    def start(self, environment: dict[str, str], categories: list[str]) -> str | None:
         with self.lock:
             if self.active_id is not None:
                 return None
@@ -104,22 +109,30 @@ class TestRuns:
             self.write_marker(directory, metadata)
             self.active_id = run_id
             self.phase = "starting"
-            Thread(target=self.execute, args=(directory, metadata, environment, options), daemon=True).start()
+            Thread(target=self.execute, args=(directory, metadata, environment), daemon=True).start()
             return run_id
 
     @staticmethod
     def write_marker(directory: Path, metadata: dict) -> None:
         (directory / RUN_MARKER).write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
 
-    def execute(self, directory: Path, metadata: dict, environment: dict[str, str], options: list[str]) -> None:
-        command = [sys.executable, "-u", str(PROJECT_DIR / "main.py"), "--output", str(directory)]
+    def execute(self, directory: Path, metadata: dict, environment: dict[str, str]) -> None:
+        frozen = getattr(sys, "frozen", False)
+        entry = ["--run-tests"] if frozen else ["-u", str(PROJECT_DIR / "main.py")]
+        command = [sys.executable, *entry, "--output", str(directory)]
         for category in metadata["categories"]:
             command.extend(("--category", category))
-        command.extend(options)
+        command.extend(dict.fromkeys(
+            case.required_option
+            for category in metadata["categories"]
+            for case in CATEGORIES[category][1]
+            if case.required_option
+        ))
         try:
             with subprocess.Popen(
-                command, cwd=PROJECT_DIR, env={**os.environ, **environment, "PYTHONIOENCODING": "utf-8"},
+                command, cwd=app_directory(), env={**os.environ, **environment, "PYTHONIOENCODING": "utf-8"},
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW if frozen and os.name == "nt" else 0,
             ) as process:
                 for line in process.stdout:
                     if line.startswith("請在 Chrome 輸入驗證碼"):
@@ -140,7 +153,7 @@ class TestRuns:
                     self.active_id = None
                     self.phase = None
 
-    def get(self, run_id: str) -> dict | None:
+    def run_directory(self, run_id: str) -> Path | None:
         if not RUN_ID.fullmatch(run_id):
             return None
         directory = self.root / run_id
@@ -148,6 +161,12 @@ class TestRuns:
             if directory.resolve() != directory or not directory.is_dir():
                 return None
         except (OSError, RuntimeError):
+            return None
+        return directory
+
+    def get(self, run_id: str) -> dict | None:
+        directory = self.run_directory(run_id)
+        if directory is None:
             return None
 
         with self.lock:
@@ -172,9 +191,12 @@ class TestRuns:
         else:
             return None
 
-        started_at = metadata.get("started_at") or datetime.fromtimestamp(
-            directory.stat().st_mtime,
-        ).astimezone().isoformat(timespec="seconds")
+        try:
+            started_at = metadata.get("started_at") or datetime.fromtimestamp(
+                directory.stat().st_mtime,
+            ).astimezone().isoformat(timespec="seconds")
+        except FileNotFoundError:
+            return None
         return {
             "id": run_id, "directory": directory, "state": state, "results": results or [], "counts": counts,
             "message": message or RUN_MESSAGES.get(state, ""), "started_at": started_at,
@@ -182,10 +204,56 @@ class TestRuns:
         }
 
     def history(self) -> list[dict]:
+        self.prune_history()
         if not self.root.is_dir():
             return []
         records = [run for directory in self.root.iterdir() if (run := self.get(directory.name))]
         return sorted(records, key=lambda run: run["started_at"], reverse=True)
+
+    def prune_history(self) -> None:
+        try:
+            entries = list(self.root.iterdir())
+        except FileNotFoundError:
+            return
+        except OSError:
+            logger.warning("無法讀取執行紀錄資料夾", exc_info=True)
+            return
+        now = datetime.now().timestamp()
+        max_age = self.retention_days * 86_400
+        with self.lock:
+            for entry in entries:
+                if entry.name == self.active_id:
+                    continue
+                directory = self.run_directory(entry.name)
+                if directory is None:
+                    continue
+                try:
+                    completed_at = self.completed_timestamp(directory)
+                    if completed_at is not None and now - completed_at > max_age:
+                        shutil.rmtree(directory)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    logger.warning("無法清理執行紀錄 %s", directory.name, exc_info=True)
+
+    @staticmethod
+    def completed_timestamp(directory: Path) -> float | None:
+        marker = directory / RUN_MARKER
+        if marker.exists() or marker.is_symlink():
+            metadata = read_json(directory, RUN_MARKER) or {}
+            finished_at = metadata.get("finished_at")
+            if not isinstance(finished_at, str) or not isinstance(metadata.get("started_at"), str):
+                return None
+            try:
+                finished = datetime.fromisoformat(finished_at)
+                return finished.timestamp() if finished.tzinfo else None
+            except (ValueError, OverflowError, OSError):
+                return None
+
+        summary = run_file(directory, SUMMARY)
+        if summary is not None and isinstance((read_json(directory, SUMMARY) or {}).get("results"), list):
+            return summary.stat().st_mtime
+        return None
 
 
 def target_origin(value: str) -> tuple[str, str, int] | None:
@@ -201,14 +269,17 @@ def target_origin(value: str) -> tuple[str, str, int] | None:
     return url.scheme, url.hostname, port or (443 if url.scheme == "https" else 80)
 
 
-def create_app(output_root: Path = PROJECT_DIR / "screenshots") -> Flask:
+def create_app(
+    output_root: Path | None = None, *, retention_days: int = DEFAULT_RETENTION_DAYS,
+) -> Flask:
     app = Flask(__name__)
     app.config.update(
         SECRET_KEY=os.urandom(32), TRUSTED_HOSTS=["127.0.0.1", "localhost"],
         SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=32_768,
     )
     app.json.ensure_ascii = False
-    runs = TestRuns(output_root)
+    runs = TestRuns(output_root or (app_directory() / "screenshots"), retention_days)
+    runs.prune_history()
     app.jinja_env.globals.update(
         case_states=CASE_STATES, run_states=RUN_STATES, categories=CATEGORIES,
         active_states=ACTIVE_STATES, screenshots=screenshots,
@@ -222,11 +293,11 @@ def create_app(output_root: Path = PROJECT_DIR / "screenshots") -> Flask:
         response.headers["X-Frame-Options"] = "DENY"
         return response
 
-    def form(values, selected, options, error="", status=200):
+    def form(values, selected, error="", status=200):
         token = session.setdefault("csrf", token_hex(32))
         return render_template(
-            "index.html", fields=FIELD_LABELS, values=values, selected=selected, options=options,
-            test_options=TEST_OPTIONS, runs=runs.history(), token=token, error=error,
+            "index.html", fields=FIELD_LABELS, values=values, selected=selected,
+            runs=runs.history(), retention_days=runs.retention_days, token=token, error=error,
         ), status
 
     @app.get("/")
@@ -234,7 +305,7 @@ def create_app(output_root: Path = PROJECT_DIR / "screenshots") -> Flask:
         defaults = env_defaults()
         base_url = defaults["BASE_URL"].strip()
         values = {"BASE_URL": base_url if target_origin(base_url) else "", "TEST_USERNAME": defaults["TEST_USERNAME"]}
-        return form(values, CATEGORIES, [])
+        return form(values, CATEGORIES)
 
     @app.post("/runs")
     def start():
@@ -251,26 +322,28 @@ def create_app(output_root: Path = PROJECT_DIR / "screenshots") -> Flask:
         environment["TEST_USERNAME"] = environment["TEST_USERNAME"] or defaults["TEST_USERNAME"]
         origin = target_origin(environment["BASE_URL"])
         selected = [key for key in CATEGORIES if key in request.form.getlist("category")]
-        options = [key for key in TEST_OPTIONS if key in request.form.getlist("option")]
+        if "alerts" in selected:
+            values["recipient_account"] = request.form.get("recipient_account", "").strip()
+            environment[RECIPIENT_ACCOUNT_ENV] = values["recipient_account"]
         if origin is None:
-            return form(values, selected, options, "請輸入有效的 HTTP 或 HTTPS 測試站台網址。", 400)
+            return form(values, selected, "請輸入有效的 HTTP 或 HTTPS 測試站台網址。", 400)
         same_origin = origin == target_origin(defaults["BASE_URL"].strip())
         same_account = environment["TEST_USERNAME"] == defaults["TEST_USERNAME"]
         if same_origin and same_account:
             for key in ("TEST_PASSWORD", "TEST_CHANGE_PASSWORD"):
                 environment[key] = environment[key] or defaults[key]
         if not environment["TEST_USERNAME"].strip() or not environment["TEST_PASSWORD"]:
-            return form(values, selected, options, "請填寫測試帳號與密碼。使用預設站台與帳號時，密碼可留白。", 400)
+            return form(values, selected, "請填寫測試帳號與密碼。使用預設站台與帳號時，密碼可留白。", 400)
         if not selected:
-            return form(values, selected, options, "請至少選取一個測試分類。", 400)
+            return form(values, selected, "請至少選取一個測試分類。", 400)
         if any("\0" in value for value in environment.values()):
-            return form(values, selected, options, "測試參數包含無法使用的字元。", 400)
+            return form(values, selected, "測試參數包含無法使用的字元。", 400)
         try:
-            run_id = runs.start(environment, selected, options)
+            run_id = runs.start(environment, selected)
         except OSError:
-            return form(values, selected, options, "無法建立測試結果資料夾，請檢查 screenshots 的寫入權限。", 500)
+            return form(values, selected, "無法建立測試結果資料夾，請檢查 screenshots 的寫入權限。", 500)
         if run_id is None:
-            return form(values, selected, options, "已有測試在執行，請等它完成後再啟動下一次測試。", 409)
+            return form(values, selected, "已有測試在執行，請等它完成後再啟動下一次測試。", 409)
         return redirect(url_for("detail", run_id=run_id), code=303)
 
     def find_run(run_id):
@@ -299,10 +372,21 @@ def create_app(output_root: Path = PROJECT_DIR / "screenshots") -> Flask:
         path = run_file(run["directory"], relative_path)
         if path is None or path.suffix.lower() not in IMAGE_TYPES:
             abort(404)
-        return send_file(path, mimetype=IMAGE_TYPES[path.suffix.lower()])
+        try:
+            return send_file(path, mimetype=IMAGE_TYPES[path.suffix.lower()])
+        except FileNotFoundError:
+            abort(404)
 
     return app
 
 
 if __name__ == "__main__":
-    create_app().run(host="127.0.0.1", port=8765, debug=False, load_dotenv=False)
+    parser = argparse.ArgumentParser(description="DAM+ 本機測試台")
+    parser.add_argument(
+        "--retention-days", type=int, default=DEFAULT_RETENTION_DAYS,
+        help=f"保留執行紀錄及截圖的天數，預設 {DEFAULT_RETENTION_DAYS}",
+    )
+    args = parser.parse_args()
+    if args.retention_days < 1:
+        parser.error("--retention-days 必須大於 0")
+    create_app(retention_days=args.retention_days).run(host="127.0.0.1", port=8765, debug=False, load_dotenv=False)

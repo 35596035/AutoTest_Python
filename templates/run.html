@@ -58,7 +58,13 @@
                     <strong class="case-name">{{ case.name|default(case.id|default('未命名案例')) }}</strong>
                     {% if case.detail or case.data or case.page_errors or case.screenshot_error or case.operation_screenshot_errors %}
                       <details class="case-detail">
-                        <summary>查看詳情</summary>
+                        <summary>
+                          {% if status == 'SKIP' and case.detail is string and case.detail %}
+                            {{ case.detail.splitlines()|first }}
+                          {% else %}
+                            查看詳情
+                          {% endif %}
+                        </summary>
                         {% if case.detail %}<pre>{{ case.detail }}</pre>{% endif %}
                         {% if case.data %}<pre>{{ case.data|tojson(indent=2) }}</pre>{% endif %}
                         {% for error in case.page_errors|default([]) %}<pre>{{ error }}</pre>{% endfor %}

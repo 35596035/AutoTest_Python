@@ -4,6 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}DAM+ 自動化測試{% endblock %}</title>
+  <script>
+    let theme;
+    try {
+      theme = localStorage.getItem("dam-test-theme");
+    } catch {}
+    document.documentElement.dataset.theme = ["light", "dark"].includes(theme)
+      ? theme
+      : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
   <script defer src="{{ url_for('static', filename='dashboard.js') }}"></script>
 </head>
@@ -11,7 +20,13 @@
   <header class="site-header">
     <nav class="shell topbar" aria-label="主選單">
       <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">DAM+</span> 自動化測試</a>
-      {% block nav %}{% endblock %}
+      <div class="topbar-actions">
+        {% block nav %}{% endblock %}
+        <div class="theme-picker" role="group" aria-label="顯示主題" hidden>
+          <button type="button" data-theme-choice="light" aria-pressed="false">淺色</button>
+          <button type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
+        </div>
+      </div>
     </nav>
   </header>
   <main class="shell">
