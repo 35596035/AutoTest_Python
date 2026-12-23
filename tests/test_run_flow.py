@@ -140,6 +140,9 @@ class WebFlowTests(unittest.TestCase):
                 "TEST_USERNAME": "qa",
                 "TEST_PASSWORD": "test-only",
                 "recipient_account": " qa-recipient@example.test ",
+                "application_system": " QA System ",
+                "change_password": "1",
+                "TEST_CHANGE_PASSWORD": "fixture-new-password",
                 "category": ["reports", "alerts", "unknown"],
             }
             self.assertEqual(client.post("/runs", data=request).status_code, 303)
@@ -152,6 +155,30 @@ class WebFlowTests(unittest.TestCase):
         environment = popen.call_args.kwargs["env"]
         self.assertEqual(environment["TEST_USERNAME"], "qa")
         self.assertEqual(environment[main.RECIPIENT_ACCOUNT_ENV], "qa-recipient@example.test")
+        self.assertEqual(environment[main.APPLICATION_SYSTEM_ENV], "QA System")
+        self.assertEqual(environment["TEST_CHANGE_PASSWORD"], "fixture-new-password")
+
+    def test_selected_change_password_requires_an_explicit_new_password(self):
+        client = web_app.create_app(self.root).test_client()
+        client.get("/")
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        defaults = {
+            "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+            "TEST_PASSWORD": "fixture-password", "TEST_CHANGE_PASSWORD": "env-password",
+        }
+        with (
+            patch.object(web_app, "env_defaults", return_value=defaults),
+            patch.object(web_app.TestRuns, "start") as start,
+        ):
+            response = client.post("/runs", data={
+                "csrf": token, "category": "alerts", "change_password": "1",
+                "TEST_CHANGE_PASSWORD": "   ", "application_system": "QA System",
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("請填寫變更用密碼", response.get_data(as_text=True))
+        self.assertIn('value="QA System"', response.get_data(as_text=True))
+        start.assert_not_called()
 
     def test_recipient_field_reappears_with_value_on_validation_error(self):
         client = web_app.create_app(self.root).test_client()

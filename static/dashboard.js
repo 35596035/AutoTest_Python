@@ -21,18 +21,93 @@ if (themePicker) {
   themePicker.hidden = false;
 }
 
-const alertsChoice = document.querySelector('input[name="category"][value="alerts"]');
-const recipientSettings = document.querySelector("#recipient-settings");
-if (alertsChoice && recipientSettings) {
-  const recipient = recipientSettings.querySelector("input");
-  function updateRecipientField() {
-    recipientSettings.hidden = !alertsChoice.checked;
-    recipient.disabled = !alertsChoice.checked;
+const configuration = document.querySelector("#test-configuration");
+if (configuration) {
+  const alerts = configuration.querySelector('input[name="category"][value="alerts"]');
+  const recipient = configuration.querySelector("#recipient-account");
+  const recipientDialog = configuration.querySelector("#recipient-dialog");
+  const recipientEntry = configuration.querySelector("#recipient-entry");
+  const application = configuration.querySelector("#application-system");
+  const applicationDialog = configuration.querySelector("#application-dialog");
+  const applicationEntry = configuration.querySelector("#application-entry");
+  const changePassword = configuration.querySelector("#change-password");
+  const newPassword = configuration.querySelector("#TEST_CHANGE_PASSWORD");
+  const newPasswordField = configuration.querySelector("#change-password-field");
+  const start = configuration.querySelector("#start-test");
+  let applicationConfirmed = false;
+
+  function showPassword(toggle, visible) {
+    const input = document.getElementById(toggle.dataset.passwordToggle);
+    const label = configuration.querySelector(`label[for="${input.id}"]`).textContent;
+    input.type = visible ? "text" : "password";
+    toggle.textContent = visible ? "隱藏" : "顯示";
+    toggle.setAttribute("aria-label", toggle.textContent + label);
   }
 
-  alertsChoice.addEventListener("change", updateRecipientField);
-  window.addEventListener("pageshow", updateRecipientField);
-  updateRecipientField();
+  function updatePasswordField() {
+    const enabled = changePassword.checked;
+    newPasswordField.hidden = !enabled;
+    newPassword.disabled = !enabled;
+    newPassword.required = enabled;
+    if (!enabled) {
+      newPassword.value = "";
+      showPassword(newPasswordField.querySelector("[data-password-toggle]"), false);
+    }
+    start.disabled = enabled && !newPassword.value.trim();
+  }
+
+  for (const toggle of configuration.querySelectorAll("[data-password-toggle]")) {
+    toggle.addEventListener("click", () => {
+      showPassword(toggle, document.getElementById(toggle.dataset.passwordToggle).type === "password");
+    });
+  }
+  changePassword.addEventListener("change", updatePasswordField);
+  newPassword.addEventListener("input", updatePasswordField);
+  window.addEventListener("pageshow", updatePasswordField);
+  updatePasswordField();
+
+  configuration.querySelector("#recipient-settings").addEventListener("click", () => {
+    recipientEntry.value = recipient.value;
+    recipientDialog.showModal();
+    recipientEntry.focus();
+  });
+  configuration.querySelector("#save-recipient").addEventListener("click", () => {
+    recipient.value = recipientEntry.value.trim();
+    recipientDialog.close();
+  });
+  for (const close of configuration.querySelectorAll("[data-close-dialog]")) {
+    close.addEventListener("click", () => close.closest("dialog").close());
+  }
+  for (const [input, confirmation] of [[recipientEntry, "#save-recipient"], [applicationEntry, "#confirm-application"]]) {
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        configuration.querySelector(confirmation).click();
+      }
+    });
+  }
+
+  configuration.querySelector("#confirm-application").addEventListener("click", () => {
+    application.value = applicationEntry.value.trim();
+    applicationDialog.close();
+    applicationConfirmed = true;
+    try {
+      configuration.requestSubmit(start);
+    } finally {
+      applicationConfirmed = false;
+    }
+  });
+  configuration.addEventListener("submit", (event) => {
+    updatePasswordField();
+    if (start.disabled || recipientDialog.open || applicationDialog.open) {
+      event.preventDefault();
+    } else if (alerts.checked && !applicationConfirmed) {
+      event.preventDefault();
+      applicationEntry.value = application.value;
+      applicationDialog.showModal();
+      applicationEntry.focus();
+    }
+  });
 }
 
 const progress = document.querySelector("[data-state-url]");

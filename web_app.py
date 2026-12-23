@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
 
 from load_env import ENV_FIELDS, app_directory, env_defaults
-from main import CATEGORIES, RECIPIENT_ACCOUNT_ENV
+from main import APPLICATION_SYSTEM_ENV, CATEGORIES, RECIPIENT_ACCOUNT_ENV
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -315,23 +315,31 @@ def create_app(
             abort(403)
 
         environment = {key: request.form.get(key, "") for key in ENV_FIELDS}
-        values = {"BASE_URL": environment["BASE_URL"].strip(), "TEST_USERNAME": environment["TEST_USERNAME"]}
-        environment.update(values)
+        values = {
+            "BASE_URL": environment["BASE_URL"].strip(),
+            "TEST_USERNAME": environment["TEST_USERNAME"],
+            "recipient_account": request.form.get("recipient_account", "").strip(),
+            "application_system": request.form.get("application_system", "").strip(),
+            "change_password": request.form.get("change_password") == "1",
+        }
+        environment["BASE_URL"] = values["BASE_URL"]
         defaults = env_defaults()
         environment["BASE_URL"] = environment["BASE_URL"] or defaults["BASE_URL"].strip()
         environment["TEST_USERNAME"] = environment["TEST_USERNAME"] or defaults["TEST_USERNAME"]
         origin = target_origin(environment["BASE_URL"])
         selected = [key for key in CATEGORIES if key in request.form.getlist("category")]
-        if "alerts" in selected:
-            values["recipient_account"] = request.form.get("recipient_account", "").strip()
-            environment[RECIPIENT_ACCOUNT_ENV] = values["recipient_account"]
+        environment[RECIPIENT_ACCOUNT_ENV] = values["recipient_account"] if "alerts" in selected else ""
+        environment[APPLICATION_SYSTEM_ENV] = values["application_system"] if "alerts" in selected else ""
+        if not values["change_password"]:
+            environment["TEST_CHANGE_PASSWORD"] = ""
         if origin is None:
             return form(values, selected, "請輸入有效的 HTTP 或 HTTPS 測試站台網址。", 400)
         same_origin = origin == target_origin(defaults["BASE_URL"].strip())
         same_account = environment["TEST_USERNAME"] == defaults["TEST_USERNAME"]
         if same_origin and same_account:
-            for key in ("TEST_PASSWORD", "TEST_CHANGE_PASSWORD"):
-                environment[key] = environment[key] or defaults[key]
+            environment["TEST_PASSWORD"] = environment["TEST_PASSWORD"] or defaults["TEST_PASSWORD"]
+        if values["change_password"] and not environment["TEST_CHANGE_PASSWORD"].strip():
+            return form(values, selected, "請填寫變更用密碼。", 400)
         if not environment["TEST_USERNAME"].strip() or not environment["TEST_PASSWORD"]:
             return form(values, selected, "請填寫測試帳號與密碼。使用預設站台與帳號時，密碼可留白。", 400)
         if not selected:

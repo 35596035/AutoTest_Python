@@ -17,7 +17,9 @@ from playwright.sync_api import Error, Locator, Page, Playwright, Response, expe
 
 USERNAME_SELECTOR = 'input[name="username"]'
 RECIPIENT_ACCOUNT_ENV = "DAM_RECIPIENT_ACCOUNT"
+APPLICATION_SYSTEM_ENV = "DAM_APPLICATION_SYSTEM"
 recipient_account_for_run: ContextVar[str] = ContextVar("recipient_account_for_run", default="")
+application_system_for_run: ContextVar[str] = ContextVar("application_system_for_run", default="")
 STATUS_MESSAGES = {
     "create": re.compile(r"(?:創建|建立|新增|儲存|複製)[^\n。]{0,20}成功|成功(?:創建|建立|新增|儲存|複製)"),
     "update": re.compile(r"(?:更新|編輯|儲存)[^\n。]{0,20}成功|成功(?:更新|編輯|儲存)"),
@@ -823,9 +825,13 @@ def select_application_systems(page: Page, area: Locator) -> list[str]:
         open_options()
         labels = menu.get_by_role("option", disabled=False).all_text_contents()
         systems = [name for label in labels if (name := label.strip()) and name not in ("全選", "全部", "全部選取")]
-        if not systems:
+        requested = application_system_for_run.get()
+        if requested and requested not in systems and not selection(requested).first.is_visible():
+            raise CaseSkipped(f"找不到可選的指定應用系統「{requested}」")
+        targets = [requested] if requested else systems
+        if not targets:
             raise CaseSkipped("測資不足，新增表單沒有可選擇的應用系統")
-        for system in systems:
+        for system in targets:
             selected = selection(system)
             if not selected.first.is_visible():
                 open_options()
@@ -834,7 +840,15 @@ def select_application_systems(page: Page, area: Locator) -> list[str]:
                 if not selected.first.is_visible():
                     open_options()
             expect(selected.first, f"「{system}」應已選為應用系統").to_be_visible()
-        return systems
+        if requested:
+            open_options()
+            for system in systems:
+                if system != requested and selection(system).first.is_visible():
+                    menu.get_by_role("option", name=system, exact=True, selected=True).click()
+                    open_options()
+                    expect(selection(system)).to_have_count(0)
+            expect(selection(requested).first).to_be_visible()
+        return targets
     finally:
         if menu.is_visible() or empty.is_visible():
             page.keyboard.press("Escape")
@@ -906,13 +920,15 @@ def check_alert_draft(
         expect(group.locator("xpath=..").get_by_role("combobox")).to_have_text("IS")
 
     account = recipient_account_for_run.get()
-    if account:
+    if account or (periodic and application_system_for_run.get()):
         settings = area.get_by_role("tab", name="告警設定", exact=True)
         expect(settings).to_have_attribute("aria-selected", "true")
         if not area.get_by_placeholder("選擇應用系統", exact=True).is_visible():
             raise CaseSkipped(f"「{label}」的告警設定未提供應用系統選項，無法依應用系統選取測試接收者")
         systems = select_application_systems(page, area)
         capture_operation_screenshot("告警設定", has_toast=False)
+        if not account:
+            return {"applications": systems}
         delivery.click()
         expect(delivery).to_have_attribute("aria-selected", "true")
         data = {"applications": systems, "recipient_account": account}
@@ -1062,6 +1078,7 @@ def run_cases(
     crud: bool = False,
     dam_spec: bool = False,
     recipient_account: str = "",
+    application_system: str = "",
 ) -> int:
     start_url = page.url
     enabled = {
@@ -1111,6 +1128,7 @@ def run_cases(
             page.on("pageerror", record_page_error)
             screenshot_token = operation_screenshot_recorder.set(record_operation)
             recipient_token = recipient_account_for_run.set(recipient_account)
+            system_token = application_system_for_run.set(application_system)
             try:
                 if not case_enabled:
                     raise CaseSkipped(f"使用 {case.required_option} 執行此案例")
@@ -1132,6 +1150,7 @@ def run_cases(
                 if data:
                     result["data"] = data
             finally:
+                application_system_for_run.reset(system_token)
                 recipient_account_for_run.reset(recipient_token)
                 operation_screenshot_recorder.reset(screenshot_token)
                 page.remove_listener("pageerror", record_page_error)
@@ -1185,6 +1204,7 @@ def run(
     crud: bool = False,
     dam_spec: bool = False,
     recipient_account: str = "",
+    application_system: str = "",
 ) -> int:
     from load_env import load_config
 
@@ -1212,6 +1232,7 @@ def run(
                 crud=crud,
                 dam_spec=dam_spec,
                 recipient_account=recipient_account,
+                application_system=application_system,
             )
         finally:
             context.close()
@@ -1231,6 +1252,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--recipient-account", default=os.environ.get(RECIPIENT_ACCOUNT_ENV, ""),
         help="指定排程與告警發送設定中的測試接收者帳號或 Email",
+    )
+    parser.add_argument(
+        "--application-system", default=os.environ.get(APPLICATION_SYSTEM_ENV, ""),
+        help="需要選擇應用系統時，使用此完整名稱",
     )
     parser.add_argument("--output", type=Path, help="指定截圖及測試結果的輸出資料夾")
     parser.add_argument("--login-timeout", type=int, default=180, help="手動登入等待秒數，預設 180")
@@ -1262,6 +1287,7 @@ def main(argv: list[str] | None = None) -> int:
                 crud=full_suite or args.crud,
                 dam_spec=full_suite or args.dam_spec,
                 recipient_account=args.recipient_account.strip(),
+                application_system=args.application_system.strip(),
             )
     except (AssertionError, Error, KeyError, OSError) as error:
         print(f"測試執行中止。{str(error).strip().splitlines()[0]}")

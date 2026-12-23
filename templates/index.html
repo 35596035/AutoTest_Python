@@ -6,48 +6,93 @@
     <p>輸入測試站台的參數並選擇案例分類。啟動後，請在 Chrome 視窗手動完成登入。</p>
   </div>
   <div class="dashboard">
-    <form class="panel configuration" action="{{ url_for('start') }}" method="post">
+    <form class="panel configuration" id="test-configuration" action="{{ url_for('start') }}" method="post">
       <input type="hidden" name="csrf" value="{{ token }}">
+      <input type="hidden" name="recipient_account" id="recipient-account" value="{{ values.get('recipient_account', '') }}">
+      <input type="hidden" name="application_system" id="application-system" value="{{ values.get('application_system', '') }}">
       {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
       <section aria-labelledby="connection-title">
         <h2 id="connection-title">連線設定</h2>
         <div class="fields">
-          {% for key, label in fields.items() %}
-            {% set password = key in ("TEST_PASSWORD", "TEST_CHANGE_PASSWORD") %}
+          {% for key in ("BASE_URL", "TEST_USERNAME") %}
             <label class="field{% if key == 'BASE_URL' %} wide{% endif %}" for="{{ key }}">
-              <span>{{ label }}{% if key == "TEST_CHANGE_PASSWORD" %} <small>選填</small>{% endif %}</span>
-              <input id="{{ key }}" name="{{ key }}"
-                type="{{ 'password' if password else ('url' if key == 'BASE_URL' else 'text') }}"
-                {% if password %}autocomplete="new-password" aria-describedby="password-help"
-                {% else %}value="{{ values.get(key, '') }}" autocomplete="off"{% endif %}
+              <span>{{ fields[key] }}</span>
+              <input id="{{ key }}" name="{{ key }}" type="{{ 'url' if key == 'BASE_URL' else 'text' }}"
+                value="{{ values.get(key, '') }}" autocomplete="off"
                 {% if key == "BASE_URL" %}placeholder="https://example.test/login"{% endif %}>
             </label>
           {% endfor %}
+          <div class="field">
+            <label for="TEST_PASSWORD">測試密碼</label>
+            <div class="password-field">
+              <input id="TEST_PASSWORD" name="TEST_PASSWORD" type="password" autocomplete="current-password"
+                aria-describedby="password-help">
+              <button class="secondary" type="button" data-password-toggle="TEST_PASSWORD"
+                aria-label="顯示測試密碼" aria-controls="TEST_PASSWORD">顯示</button>
+            </div>
+          </div>
+          <label class="choice wide">
+            <input type="checkbox" id="change-password" name="change_password" value="1"
+              {% if values.get('change_password') %}checked{% endif %}>
+            <span>變更密碼或第一次使用者登入</span>
+          </label>
+          <div class="field wide" id="change-password-field" {% if not values.get('change_password') %}hidden{% endif %}>
+            <label for="TEST_CHANGE_PASSWORD">變更用密碼</label>
+            <div class="password-field">
+              <input id="TEST_CHANGE_PASSWORD" name="TEST_CHANGE_PASSWORD" type="password" autocomplete="new-password"
+                {% if values.get('change_password') %}required{% else %}disabled{% endif %}>
+              <button class="secondary" type="button" data-password-toggle="TEST_CHANGE_PASSWORD"
+                aria-label="顯示變更用密碼" aria-controls="TEST_CHANGE_PASSWORD">顯示</button>
+            </div>
+          </div>
         </div>
-        <p class="help" id="password-help">使用預設站台與帳號時，密碼留白會沿用環境設定。變更用密碼保留供相容設定，現有案例尚未使用。</p>
+        <p class="help" id="password-help">使用預設站台與帳號時，測試密碼留白會沿用環境設定。</p>
       </section>
       <fieldset>
         <legend>測試分類</legend>
         <div class="choices">
           {% for key, (name, cases) in categories.items() %}
-            <label class="choice">
-              <input type="checkbox" name="category" value="{{ key }}" {% if key in selected %}checked{% endif %}>
-              <span>{{ name }}</span>
-            </label>
+            {% if key == 'alerts' %}<div class="choice-with-settings">{% endif %}
+              <label class="choice">
+                <input type="checkbox" name="category" value="{{ key }}" {% if key in selected %}checked{% endif %}>
+                <span>{{ name }}</span>
+              </label>
+            {% if key == 'alerts' %}
+                <button class="secondary" type="button" id="recipient-settings" aria-haspopup="dialog"
+                  aria-controls="recipient-dialog" aria-label="排程與告警設定">設定</button>
+              </div>
+            {% endif %}
           {% endfor %}
         </div>
         <p class="help">所選分類會執行對應的新增、編輯、刪除與 DAM 規格測試。</p>
       </fieldset>
-      <div class="recipient-settings" id="recipient-settings" {% if 'alerts' not in selected %}hidden{% endif %}>
-        <label class="field" for="recipient-account">
-          <span>排程與告警的測試接收者 <small>選填</small></span>
-          <input id="recipient-account" name="recipient_account" type="text"
-            value="{{ values.get('recipient_account', '') }}" autocomplete="off" spellcheck="false"
-            aria-describedby="recipient-help" {% if 'alerts' not in selected %}disabled{% endif %}>
-        </label>
-        <p class="help" id="recipient-help">請填寫接收者清單上的帳號或 Email。測試會先選擇應用系統，再查找接收者。留白時，排程會沿用登入帳號。</p>
+      <div class="form-actions">
+        <button class="primary" id="start-test" type="submit" {% if values.get('change_password') %}disabled{% endif %}>開始測試</button>
       </div>
-      <div class="form-actions"><button class="primary" type="submit">開始測試</button></div>
+      <dialog class="settings-dialog" id="recipient-dialog" aria-labelledby="recipient-dialog-title">
+        <h2 id="recipient-dialog-title">排程與告警設定</h2>
+        <label class="field" for="recipient-entry">
+          <span>測試接收者</span>
+          <input id="recipient-entry" type="text" autocomplete="off" spellcheck="false" aria-describedby="recipient-help">
+        </label>
+        <p class="help" id="recipient-help">填寫接收者清單上的帳號或 Email。留白時，排程會沿用登入帳號。</p>
+        <div class="form-actions">
+          <button class="secondary" type="button" data-close-dialog>取消</button>
+          <button class="primary" type="button" id="save-recipient">套用設定</button>
+        </div>
+      </dialog>
+      <dialog class="settings-dialog" id="application-dialog" aria-labelledby="application-dialog-title">
+        <h2 id="application-dialog-title">選擇測試應用系統</h2>
+        <label class="field" for="application-entry">
+          <span>應用系統名稱 <small>選填</small></span>
+          <input id="application-entry" type="text" autocomplete="off" spellcheck="false" aria-describedby="application-help">
+        </label>
+        <p class="help" id="application-help">請輸入站台上的完整名稱。每個需要選擇應用系統的案例都會使用這個名稱。留白時會採用原有選擇方式。</p>
+        <div class="form-actions">
+          <button class="secondary" type="button" data-close-dialog>返回</button>
+          <button class="primary" type="button" id="confirm-application">確認並開始</button>
+        </div>
+      </dialog>
     </form>
     <section class="panel history" id="history" aria-labelledby="history-title">
       <div class="history-heading">

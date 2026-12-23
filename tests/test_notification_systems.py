@@ -34,7 +34,7 @@ ALERT_FORM = """
 <script>
   const menu = document.querySelector("#application-menu");
   function selectApplication(option) {
-    option.setAttribute("aria-selected", "true");
+    option.setAttribute("aria-selected", String(option.getAttribute("aria-selected") !== "true"));
     menu.hidden = true;
     document.querySelector("#application-input").removeAttribute("placeholder");
   }
@@ -109,6 +109,23 @@ class NotificationSystemTests(unittest.TestCase):
         with self.assertRaisesRegex(main.CaseSkipped, "沒有可選擇的應用系統"):
             self.run_alert()
         expect(self.page.get_by_role("tab", name="發送設定")).to_have_attribute("aria-selected", "false")
+
+    def test_specified_application_replaces_other_selection(self):
+        self.page.locator("#application-menu").evaluate("""menu => {
+          menu.insertAdjacentHTML("beforeend",
+            '<li role="option" aria-selected="true" onclick="selectApplication(this)">Another System</li>');
+        }""")
+        token = main.application_system_for_run.set("QA System")
+        self.addCleanup(main.application_system_for_run.reset, token)
+        self.assertEqual(self.run_alert()["applications"], ["QA System"])
+        expect(self.page.locator("#application-menu [aria-selected=true]")).to_have_text("QA System")
+
+    def test_unknown_application_skips_without_selecting_an_alternative(self):
+        token = main.application_system_for_run.set("Missing System")
+        self.addCleanup(main.application_system_for_run.reset, token)
+        with self.assertRaisesRegex(main.CaseSkipped, "指定應用系統「Missing System」"):
+            self.run_alert()
+        expect(self.page.locator("#application-menu [aria-selected=true]")).to_have_count(0)
 
 
 if __name__ == "__main__":

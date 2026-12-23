@@ -103,7 +103,17 @@ legend { width: 100%; padding: 1.15rem 0 .75rem; border-top: 1px solid var(--lin
 .choices .choice { border: 1px solid var(--line); border-radius: .4rem; padding: .3rem .65rem; }
 .choices .choice:has(input:checked) { background: var(--accent-soft); border-color: var(--selected-border); }
 .choice input { width: 1rem; height: 1rem; accent-color: var(--accent); margin: 0; flex: 0 0 auto; }
-.recipient-settings { margin-top: 1rem; }
+.wide { grid-column: 1 / -1; }
+.password-field, .choice-with-settings { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.password-field input, .choice-with-settings .choice { flex: 1; min-width: 0; }
+.password-field button, .choice-with-settings button { flex: none; }
+.secondary { padding: .35rem .55rem; border: 1px solid var(--input-border); border-radius: .4rem; background: var(--paper); color: var(--accent); }
+.secondary:hover { border-color: var(--accent); background: var(--accent-soft); }
+.primary:disabled { opacity: .65; cursor: not-allowed; }
+.settings-dialog { width: min(29rem, calc(100% - 2rem)); padding: 1.35rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--paper); color: var(--ink); }
+.settings-dialog::backdrop { background: #101f35b8; }
+.settings-dialog .field { margin-top: 1rem; }
+.settings-dialog .form-actions { gap: .5rem; }
 .form-actions { display: flex; justify-content: flex-end; padding-top: 1.4rem; }
 .primary { border: 1px solid transparent; border-radius: .45rem; background: var(--primary); color: white; padding: .6rem 1.3rem; font-weight: 650; }
 .primary:hover { background: var(--primary-hover); }
