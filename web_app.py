@@ -14,8 +14,8 @@ from urllib.parse import urlsplit
 
 from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
 
-from load_env import ENV_FIELDS, app_directory, env_defaults
-from main import APPLICATION_SYSTEM_ENV, CATEGORIES, RECIPIENT_ACCOUNT_ENV
+from load_env import ENV_FIELDS, app_directory, env_defaults, split_login_account
+from main import APPLICATION_SYSTEM_ENV, CATEGORIES, LOGIN_DOMAIN_ERROR, RECIPIENT_ACCOUNT_ENV
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -29,6 +29,15 @@ FIELD_LABELS = {
     "TEST_USERNAME": "測試帳號",
     "TEST_PASSWORD": "測試密碼",
     "TEST_CHANGE_PASSWORD": "變更用密碼",
+}
+ROLE_SCOPES = {
+    "system-admin": ("系統管理員", {"home", "dashboards", "events", "system"}),
+    "security-admin": (
+        "安控管理員",
+        {"home", "dashboards", "reports", "charts", "classification", "regulations", "alerts", "events", "approval"},
+    ),
+    "auditor": ("稽核人員", {"home", "dashboards", "reports", "charts", "events"}),
+    "user": ("使用者", {"home", "dashboards", "reports", "charts", "events"}),
 }
 CASE_STATES = {"PASS": "通過", "FAIL": "失敗", "SKIP": "略過"}
 RUN_STATES = {
@@ -141,6 +150,8 @@ class TestRuns:
                     elif line.startswith("登入成功，開始測試。"):
                         with self.lock:
                             self.phase = "running"
+                    elif line.startswith(f"測試執行中止。{LOGIN_DOMAIN_ERROR}"):
+                        metadata["login_error"] = line.removeprefix("測試執行中止。").strip()
         except OSError:
             pass
         finally:
@@ -184,7 +195,9 @@ class TestRuns:
             counts = {status: sum(case.get("status") == status for case in results) for status in CASE_STATES}
         elif metadata:
             state = "aborted"
-            if metadata.get("last_phase") == "starting":
+            if metadata.get("login_error"):
+                message = metadata["login_error"]
+            elif metadata.get("last_phase") == "starting":
                 message = "測試在登入前中止。請確認已安裝 Chrome，並檢查測試站台可連線。"
             elif metadata.get("last_phase") == "login":
                 message = "尚未完成登入。請確認測試帳號、密碼及驗證碼，並在 Chrome 關閉前完成登入。"
@@ -296,7 +309,7 @@ def create_app(
     def form(values, selected, error="", status=200):
         token = session.setdefault("csrf", token_hex(32))
         return render_template(
-            "index.html", fields=FIELD_LABELS, values=values, selected=selected,
+            "index.html", fields=FIELD_LABELS, values=values, selected=selected, role_scopes=ROLE_SCOPES,
             runs=runs.history(), retention_days=runs.retention_days, token=token, error=error,
         ), status
 
@@ -304,7 +317,11 @@ def create_app(
     def index():
         defaults = env_defaults()
         base_url = defaults["BASE_URL"].strip()
-        values = {"BASE_URL": base_url if target_origin(base_url) else "", "TEST_USERNAME": defaults["TEST_USERNAME"]}
+        values = {
+            "BASE_URL": base_url if target_origin(base_url) else "",
+            "TEST_USERNAME": defaults["TEST_USERNAME"],
+            "COMPANY_NAME": defaults["COMPANY_NAME"],
+        }
         return form(values, CATEGORIES)
 
     @app.post("/runs")
@@ -315,19 +332,29 @@ def create_app(
             abort(403)
 
         environment = {key: request.form.get(key, "") for key in ENV_FIELDS}
+        username, company_name = split_login_account(environment["TEST_USERNAME"], environment["COMPANY_NAME"])
         values = {
             "BASE_URL": environment["BASE_URL"].strip(),
-            "TEST_USERNAME": environment["TEST_USERNAME"],
+            "TEST_USERNAME": username,
+            "COMPANY_NAME": company_name,
             "recipient_account": request.form.get("recipient_account", "").strip(),
             "application_system": request.form.get("application_system", "").strip(),
             "change_password": request.form.get("change_password") == "1",
+            "role": request.form.get("role", ""),
         }
+        role = values["role"]
+        if role and role not in ROLE_SCOPES:
+            return form(values, [], "請選擇有效的測試角色。", 400)
+        allowed = ROLE_SCOPES[role][1] if role else CATEGORIES
+        requested = set(request.form.getlist("category"))
+        selected = [key for key in CATEGORIES if key in requested and key in allowed]
         environment["BASE_URL"] = values["BASE_URL"]
         defaults = env_defaults()
         environment["BASE_URL"] = environment["BASE_URL"] or defaults["BASE_URL"].strip()
-        environment["TEST_USERNAME"] = environment["TEST_USERNAME"] or defaults["TEST_USERNAME"]
+        environment["TEST_USERNAME"] = username or defaults["TEST_USERNAME"]
+        default_company = defaults["COMPANY_NAME"]
+        environment["COMPANY_NAME"] = company_name or (default_company if "COMPANY_NAME" not in request.form else "")
         origin = target_origin(environment["BASE_URL"])
-        selected = [key for key in CATEGORIES if key in request.form.getlist("category")]
         environment[RECIPIENT_ACCOUNT_ENV] = values["recipient_account"] if "alerts" in selected else ""
         environment[APPLICATION_SYSTEM_ENV] = values["application_system"] if "alerts" in selected else ""
         if not values["change_password"]:
@@ -336,12 +363,13 @@ def create_app(
             return form(values, selected, "請輸入有效的 HTTP 或 HTTPS 測試站台網址。", 400)
         same_origin = origin == target_origin(defaults["BASE_URL"].strip())
         same_account = environment["TEST_USERNAME"] == defaults["TEST_USERNAME"]
-        if same_origin and same_account:
+        same_company = environment["COMPANY_NAME"] == default_company
+        if same_origin and same_account and same_company:
             environment["TEST_PASSWORD"] = environment["TEST_PASSWORD"] or defaults["TEST_PASSWORD"]
         if values["change_password"] and not environment["TEST_CHANGE_PASSWORD"].strip():
             return form(values, selected, "請填寫變更用密碼。", 400)
         if not environment["TEST_USERNAME"].strip() or not environment["TEST_PASSWORD"]:
-            return form(values, selected, "請填寫測試帳號與密碼。使用預設站台與帳號時，密碼可留白。", 400)
+            return form(values, selected, "請填寫測試帳號與密碼。使用預設站台、帳號與網域時，密碼可留白。", 400)
         if not selected:
             return form(values, selected, "請至少選取一個測試分類。", 400)
         if any("\0" in value for value in environment.values()):

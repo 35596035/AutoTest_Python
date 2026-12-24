@@ -53,6 +53,7 @@ if (configuration) {
     cases: [...group.querySelectorAll(".scope-cases li")].map((item) => item.textContent.trim()),
   }));
   const scopeTotal = configuration.querySelector("#scope-total");
+  const scopeRole = configuration.querySelector("#scope-role");
   const scopeSearch = configuration.querySelector("#scope-search");
   const scopeEmpty = configuration.querySelector("#scope-empty");
   let applicationConfirmed = false;
@@ -75,16 +76,41 @@ if (configuration) {
       showPassword(newPasswordField.querySelector("[data-password-toggle]"), false);
     }
     start.disabled = (enabled && !newPassword.value.trim()) ||
-      (desktop.matches && !scope.some(({ input }) => input.checked));
+      ((desktop.matches || scopeRole.value !== "") && !scope.some(isSelected));
+  }
+
+  function isSelected({ input }) {
+    return !input.disabled && input.checked;
   }
 
   function updateSelection() {
-    const selected = scope.filter(({ input }) => input.checked);
+    const selected = scope.filter(isSelected);
     const count = selected.reduce((total, group) => total + group.cases.length, 0);
     scopeTotal.textContent = selected.length
       ? `已選 ${selected.length} 個分類 · ${count} 項案例`
       : "請先勾選測試分類";
     updatePasswordField();
+  }
+
+  function updateScopeSearch() {
+    const query = scopeSearch.value.trim().toLocaleLowerCase();
+    let matched = false;
+    for (const { group, input, name, cases } of scope) {
+      const found = !query || [name, ...cases].some((value) => value.toLocaleLowerCase().includes(query));
+      group.classList.toggle("scope-filtered", !found);
+      matched ||= !input.disabled && found;
+    }
+    scopeEmpty.hidden = matched;
+  }
+
+  function updateRoleScope() {
+    const allowed = scopeRole.selectedOptions[0]?.dataset.categories?.split(" ");
+    for (const { group, input } of scope) {
+      input.disabled = !!allowed && !allowed.includes(input.value);
+      group.hidden = input.disabled;
+    }
+    updateScopeSearch();
+    updateSelection();
   }
 
   for (const toggle of configuration.querySelectorAll("[data-password-toggle]")) {
@@ -95,7 +121,7 @@ if (configuration) {
   changePassword.addEventListener("change", updatePasswordField);
   newPassword.addEventListener("input", updatePasswordField);
   desktop.addEventListener("change", updateSelection);
-  window.addEventListener("pageshow", updateSelection);
+  window.addEventListener("pageshow", updateRoleScope);
   for (const { group, input } of scope) {
     input.addEventListener("change", updateSelection);
     const toggle = group.querySelector("[data-scope-expand]");
@@ -105,23 +131,17 @@ if (configuration) {
       toggle.setAttribute("aria-expanded", String(!list.hidden));
     });
   }
-  scopeSearch.addEventListener("input", () => {
-    const query = scopeSearch.value.trim().toLocaleLowerCase();
-    let matched = false;
-    for (const { group, name, cases } of scope) {
-      const found = !query || [name, ...cases].some((value) => value.toLocaleLowerCase().includes(query));
-      group.classList.toggle("scope-filtered", !found);
-      matched ||= found;
-    }
-    scopeEmpty.hidden = matched;
-  });
+  scopeRole.addEventListener("change", updateRoleScope);
+  scopeSearch.addEventListener("input", updateScopeSearch);
   for (const [selector, checked] of [["#scope-select-all", true], ["#scope-clear", false]]) {
     configuration.querySelector(selector).addEventListener("click", () => {
-      for (const { input } of scope) input.checked = checked;
+      for (const { input } of scope) {
+        if (!input.disabled) input.checked = checked;
+      }
       updateSelection();
     });
   }
-  updateSelection();
+  updateRoleScope();
 
   configuration.querySelector("#recipient-settings").addEventListener("click", () => {
     recipientEntry.value = recipient.value;
@@ -158,7 +178,7 @@ if (configuration) {
     updatePasswordField();
     if (start.disabled || recipientDialog.open || applicationDialog.open) {
       event.preventDefault();
-    } else if (alerts.checked && !applicationConfirmed) {
+    } else if (!alerts.disabled && alerts.checked && !applicationConfirmed) {
       event.preventDefault();
       applicationEntry.value = application.value;
       applicationDialog.showModal();

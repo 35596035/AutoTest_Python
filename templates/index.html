@@ -14,14 +14,21 @@
       <section class="connection-settings" aria-labelledby="connection-title">
         <h2 id="connection-title">連線設定</h2>
         <div class="fields">
-          {% for key in ("BASE_URL", "TEST_USERNAME") %}
-            <label class="field{% if key == 'BASE_URL' %} wide{% endif %}" for="{{ key }}">
-              <span>{{ fields[key] }}</span>
-              <input id="{{ key }}" name="{{ key }}" type="{{ 'url' if key == 'BASE_URL' else 'text' }}"
-                value="{{ values.get(key, '') }}" autocomplete="off"
-                {% if key == "BASE_URL" %}placeholder="https://example.test/login"{% endif %}>
-            </label>
-          {% endfor %}
+          <label class="field wide" for="BASE_URL">
+            <span>{{ fields.BASE_URL }}</span>
+            <input id="BASE_URL" name="BASE_URL" type="url" value="{{ values.get('BASE_URL', '') }}"
+              autocomplete="off" placeholder="https://example.test/login">
+          </label>
+          <div class="field wide">
+            <label for="TEST_USERNAME">{{ fields.TEST_USERNAME }}</label>
+            <div class="account-parts">
+              <input id="TEST_USERNAME" name="TEST_USERNAME" type="text" value="{{ values.get('TEST_USERNAME', '') }}"
+                autocomplete="off" spellcheck="false" placeholder="helen.chen">
+              <span aria-hidden="true">@</span>
+              <input id="COMPANY_NAME" name="COMPANY_NAME" type="text" value="{{ values.get('COMPANY_NAME', '') }}"
+                autocomplete="off" spellcheck="false" placeholder="輸入網域" aria-label="網域">
+            </div>
+          </div>
           <div class="field">
             <label for="TEST_PASSWORD">測試密碼</label>
             <div class="password-field">
@@ -46,10 +53,22 @@
             </div>
           </div>
         </div>
-        <p class="help" id="password-help">使用預設站台與帳號時，測試密碼留白會沿用環境設定。</p>
+        <p class="help" id="password-help">使用預設站台、帳號與網域時，測試密碼留白會沿用環境設定。</p>
       </section>
       <fieldset class="test-scope">
         <legend><span class="mobile-only">測試分類</span><span class="desktop-only">測試範圍</span></legend>
+        {% set selected_role = values.get('role', '') %}
+        {% set role_scope = role_scopes.get(selected_role) %}
+        <label class="scope-role" for="scope-role">
+          <span>測試角色</span>
+          <select id="scope-role" name="role">
+            <option value="">全部分類</option>
+            {% for role, (label, allowed) in role_scopes.items() %}
+              <option value="{{ role }}" data-categories="{{ allowed|sort|join(' ') }}"
+                {% if role == selected_role %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
         <div class="scope-toolbar desktop-only">
           <input type="search" id="scope-search" placeholder="搜尋分類或測試案例" aria-label="搜尋分類或測試案例">
           <button class="secondary" type="button" id="scope-select-all">全選分類</button>
@@ -57,10 +76,12 @@
         </div>
         <div class="choices">
           {% for key, (name, cases) in categories.items() %}
-            <div class="scope-group" data-scope-group>
+            {% set excluded = role_scope and key not in role_scope[1] %}
+            <div class="scope-group" data-scope-group {% if excluded %}hidden{% endif %}>
               <div class="scope-group-head{% if key == 'alerts' %} choice-with-settings{% endif %}">
                 <label class="choice">
-                  <input type="checkbox" name="category" value="{{ key }}" {% if key in selected %}checked{% endif %}>
+                  <input type="checkbox" name="category" value="{{ key }}"
+                    {% if key in selected %}checked{% endif %} {% if excluded %}disabled{% endif %}>
                   <span data-scope-name>{{ name }}</span>
                 </label>
                 {% if key == 'alerts' %}

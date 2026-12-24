@@ -16,6 +16,7 @@ from playwright.sync_api import Error, Locator, Page, Playwright, Response, expe
 
 
 USERNAME_SELECTOR = 'input[name="username"]'
+LOGIN_DOMAIN_ERROR = "登入網域選擇失敗"
 RECIPIENT_ACCOUNT_ENV = "DAM_RECIPIENT_ACCOUNT"
 APPLICATION_SYSTEM_ENV = "DAM_APPLICATION_SYSTEM"
 recipient_account_for_run: ContextVar[str] = ContextVar("recipient_account_for_run", default="")
@@ -1192,6 +1193,16 @@ def run_cases(
     return int(bool(counts["FAIL"]))
 
 
+def select_login_company(page: Page, company_name: str) -> None:
+    control = page.locator('input[name="domain"]').locator("..").get_by_role("combobox")
+    try:
+        control.click()
+        page.get_by_role("listbox").get_by_role("option", name=company_name, exact=True, disabled=False).click()
+        expect(control).to_have_text(company_name)
+    except (Error, AssertionError) as error:
+        raise AssertionError(f"{LOGIN_DOMAIN_ERROR}。請確認 DAM 登入頁的下拉選單有「{company_name}」。") from error
+
+
 def run(
     playwright: Playwright,
     categories: tuple[str, ...],
@@ -1218,6 +1229,8 @@ def run(
             page = context.new_page()
             page.set_default_timeout(10_000)
             page.goto(config.BASE_URL, timeout=20_000)
+            if config.COMPANY_NAME:
+                select_login_company(page, config.COMPANY_NAME)
             page.locator(USERNAME_SELECTOR).fill(config.TEST_USERNAME)
             page.locator('input[name="password"]').fill(config.TEST_PWD)
             captcha = page.get_by_role("textbox", name="驗證碼, 點擊圖片刷新", exact=True)

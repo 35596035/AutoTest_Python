@@ -794,7 +794,12 @@ def set_schedule_date(area: Locator, name: str, date: datetime) -> str:
 def select_schedule_recipient(page: Page, area: Locator) -> dict:
     from load_env import load_config
 
-    account = ui.recipient_account_for_run.get() or load_config().TEST_USERNAME
+    account = ui.recipient_account_for_run.get()
+    if not account:
+        config = load_config()
+        account = config.TEST_USERNAME
+        if config.COMPANY_NAME:
+            account += f"@{config.COMPANY_NAME}"
     ui.select_test_recipient(page, area, account)
     email = area.get_by_role("checkbox", name=re.compile(r"^E-?mail$", re.I))
     email.check()

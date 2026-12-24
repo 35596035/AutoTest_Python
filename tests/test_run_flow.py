@@ -12,9 +12,23 @@ from unittest.mock import MagicMock, patch
 import main
 import launcher
 import web_app
+from load_env import env_defaults, load_config
 
 
 class CommandLineTests(unittest.TestCase):
+    def test_legacy_login_account_loads_as_separate_username_and_company(self):
+        with TemporaryDirectory() as folder:
+            env = Path(folder) / ".env"
+            env.write_text(
+                "BASE_URL=https://dam.test/login\nTEST_USERNAME=qa@abc.com\n"
+                "TEST_PASSWORD=fixture-password\nTEST_CHANGE_PASSWORD=\n", encoding="utf-8",
+            )
+            with patch("load_env.env_path", return_value=env), patch.dict(os.environ, {}, clear=True):
+                defaults = env_defaults()
+                config = load_config()
+        self.assertEqual((defaults["TEST_USERNAME"], defaults["COMPANY_NAME"]), ("qa", "abc.com"))
+        self.assertEqual((config.TEST_USERNAME, config.COMPANY_NAME), ("qa", "abc.com"))
+
     def test_launcher_opens_bound_local_url(self):
         server = MagicMock()
         server.__enter__.return_value.server_port = 40123
@@ -158,6 +172,50 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(environment[main.APPLICATION_SYSTEM_ENV], "QA System")
         self.assertEqual(environment["TEST_CHANGE_PASSWORD"], "fixture-new-password")
 
+    def test_submission_only_runs_categories_allowed_for_the_selected_role(self):
+        client = web_app.create_app(self.root).test_client()
+        client.get("/")
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        cases = {
+            "system-admin": ["home", "dashboards", "events", "system"],
+            "security-admin": [
+                "home", "dashboards", "reports", "charts", "classification", "regulations", "alerts", "events", "approval",
+            ],
+            "auditor": ["home", "dashboards", "reports", "charts", "events"],
+            "user": ["home", "dashboards", "reports", "charts", "events"],
+        }
+        for role, expected in cases.items():
+            with self.subTest(role=role), patch.object(web_app.TestRuns, "start", return_value="role-test") as start:
+                response = client.post("/runs", data={
+                    "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+                    "TEST_PASSWORD": "fixture-password", "role": role, "category": list(main.CATEGORIES),
+                    "recipient_account": "qa@example.test", "application_system": "QA System",
+                })
+                self.assertEqual(response.status_code, 303)
+                environment, categories = start.call_args.args
+                self.assertEqual(categories, expected)
+                self.assertEqual(environment[main.RECIPIENT_ACCOUNT_ENV], "qa@example.test" if "alerts" in expected else "")
+                self.assertEqual(environment[main.APPLICATION_SYSTEM_ENV], "QA System" if "alerts" in expected else "")
+
+    def test_submission_requires_a_valid_role_and_an_allowed_category(self):
+        client = web_app.create_app(self.root).test_client()
+        client.get("/")
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        for role, message in (
+            ("unknown", "請選擇有效的測試角色。"),
+            ("system-admin", "請至少選取一個測試分類。"),
+        ):
+            with self.subTest(role=role), patch.object(web_app.TestRuns, "start") as start:
+                response = client.post("/runs", data={
+                    "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+                    "TEST_PASSWORD": "fixture-password", "role": role, "category": ["charts", "reports"],
+                })
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(message, response.get_data(as_text=True))
+                start.assert_not_called()
+
     def test_selected_change_password_requires_an_explicit_new_password(self):
         client = web_app.create_app(self.root).test_client()
         client.get("/")
@@ -166,6 +224,7 @@ class WebFlowTests(unittest.TestCase):
         defaults = {
             "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
             "TEST_PASSWORD": "fixture-password", "TEST_CHANGE_PASSWORD": "env-password",
+            "COMPANY_NAME": "abc.com",
         }
         with (
             patch.object(web_app, "env_defaults", return_value=defaults),
@@ -190,6 +249,45 @@ class WebFlowTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 400)
         self.assertIn('value="qa@example.test"', response.get_data(as_text=True))
+
+    def test_default_password_reuse_requires_the_same_company(self):
+        client = web_app.create_app(self.root).test_client()
+        defaults = {
+            "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+            "TEST_PASSWORD": "fixture-password", "TEST_CHANGE_PASSWORD": "",
+            "COMPANY_NAME": "abc.com",
+        }
+        with (
+            patch.object(web_app, "env_defaults", return_value=defaults),
+            patch.object(web_app.TestRuns, "start", return_value="domain-test") as start,
+        ):
+            form = client.get("/").get_data(as_text=True)
+            self.assertIn('name="COMPANY_NAME" type="text" value="abc.com"', form)
+            self.assertNotIn(defaults["TEST_PASSWORD"], form)
+            with client.session_transaction() as session:
+                token = session["csrf"]
+            fields = {
+                "csrf": token, "category": "home", "BASE_URL": defaults["BASE_URL"],
+                "TEST_USERNAME": "qa", "COMPANY_NAME": "other.test",
+            }
+            self.assertEqual(client.post("/runs", data=fields).status_code, 400)
+            start.assert_not_called()
+            fields["COMPANY_NAME"] = "abc.com"
+            self.assertEqual(client.post("/runs", data=fields).status_code, 303)
+            self.assertEqual(start.call_args.args[0]["COMPANY_NAME"], "abc.com")
+            self.assertEqual(start.call_args.args[0]["TEST_PASSWORD"], defaults["TEST_PASSWORD"])
+
+    def test_login_domain_failure_reason_appears_in_the_run_detail(self):
+        runs = web_app.TestRuns(self.root)
+        run = self.root / "missing-company"
+        run.mkdir()
+        runs.phase = "starting"
+        message = f"{main.LOGIN_DOMAIN_ERROR}。找不到「other.test」。"
+        with patch.object(web_app.subprocess, "Popen") as popen:
+            popen.return_value.__enter__.return_value.stdout = [f"測試執行中止。{message}\n"]
+            runs.execute(run, {"categories": ["home"]}, {})
+        response = web_app.create_app(self.root).test_client().get("/runs/missing-company")
+        self.assertIn(message, response.get_data(as_text=True))
 
     def test_cleanup_removes_expired_records_and_their_screenshots(self):
         old_run = self.write_cli_run("old-cli", 8)
