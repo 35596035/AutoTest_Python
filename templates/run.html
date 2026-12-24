@@ -34,7 +34,8 @@
     </section>
     <section class="panel report" aria-labelledby="results-title">
       <div class="report-toolbar">
-        <h2 id="results-title">案例明細 <span class="muted">{{ run.results|length }} 筆</span></h2>
+        <h2 id="results-title">案例明細 <span class="muted mobile-only">{{ run.results|length }} 筆</span>
+          <span class="muted desktop-only" id="filtered-case-count" aria-live="polite">{{ run.results|length }} 筆</span></h2>
         {% if run.results %}
           <div class="filters" aria-label="篩選測試結果" hidden>
             <button type="button" data-filter="all" aria-pressed="true">全部</button>

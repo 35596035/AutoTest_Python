@@ -22,6 +22,17 @@ if (themePicker) {
 }
 
 const configuration = document.querySelector("#test-configuration");
+const workspaceTabs = document.querySelectorAll("[data-workspace-view]");
+function updateWorkspaceNavigation() {
+  const view = !configuration || location.hash === "#history" ? "history" : "test";
+  for (const tab of workspaceTabs) {
+    if (tab.dataset.workspaceView === view) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+}
+window.addEventListener("hashchange", updateWorkspaceNavigation);
+updateWorkspaceNavigation();
+
 if (configuration) {
   const alerts = configuration.querySelector('input[name="category"][value="alerts"]');
   const recipient = configuration.querySelector("#recipient-account");
@@ -34,6 +45,16 @@ if (configuration) {
   const newPassword = configuration.querySelector("#TEST_CHANGE_PASSWORD");
   const newPasswordField = configuration.querySelector("#change-password-field");
   const start = configuration.querySelector("#start-test");
+  const desktop = window.matchMedia("(min-width: 64rem)");
+  const scope = [...configuration.querySelectorAll("[data-scope-group]")].map((group) => ({
+    group,
+    input: group.querySelector('input[name="category"]'),
+    name: group.querySelector("[data-scope-name]").textContent.trim(),
+    cases: [...group.querySelectorAll(".scope-cases li")].map((item) => item.textContent.trim()),
+  }));
+  const scopeTotal = configuration.querySelector("#scope-total");
+  const scopeSearch = configuration.querySelector("#scope-search");
+  const scopeEmpty = configuration.querySelector("#scope-empty");
   let applicationConfirmed = false;
 
   function showPassword(toggle, visible) {
@@ -53,7 +74,17 @@ if (configuration) {
       newPassword.value = "";
       showPassword(newPasswordField.querySelector("[data-password-toggle]"), false);
     }
-    start.disabled = enabled && !newPassword.value.trim();
+    start.disabled = (enabled && !newPassword.value.trim()) ||
+      (desktop.matches && !scope.some(({ input }) => input.checked));
+  }
+
+  function updateSelection() {
+    const selected = scope.filter(({ input }) => input.checked);
+    const count = selected.reduce((total, group) => total + group.cases.length, 0);
+    scopeTotal.textContent = selected.length
+      ? `已選 ${selected.length} 個分類 · ${count} 項案例`
+      : "請先勾選測試分類";
+    updatePasswordField();
   }
 
   for (const toggle of configuration.querySelectorAll("[data-password-toggle]")) {
@@ -63,8 +94,34 @@ if (configuration) {
   }
   changePassword.addEventListener("change", updatePasswordField);
   newPassword.addEventListener("input", updatePasswordField);
-  window.addEventListener("pageshow", updatePasswordField);
-  updatePasswordField();
+  desktop.addEventListener("change", updateSelection);
+  window.addEventListener("pageshow", updateSelection);
+  for (const { group, input } of scope) {
+    input.addEventListener("change", updateSelection);
+    const toggle = group.querySelector("[data-scope-expand]");
+    toggle.addEventListener("click", () => {
+      const list = document.getElementById(toggle.getAttribute("aria-controls"));
+      list.hidden = !list.hidden;
+      toggle.setAttribute("aria-expanded", String(!list.hidden));
+    });
+  }
+  scopeSearch.addEventListener("input", () => {
+    const query = scopeSearch.value.trim().toLocaleLowerCase();
+    let matched = false;
+    for (const { group, name, cases } of scope) {
+      const found = !query || [name, ...cases].some((value) => value.toLocaleLowerCase().includes(query));
+      group.classList.toggle("scope-filtered", !found);
+      matched ||= found;
+    }
+    scopeEmpty.hidden = matched;
+  });
+  for (const [selector, checked] of [["#scope-select-all", true], ["#scope-clear", false]]) {
+    configuration.querySelector(selector).addEventListener("click", () => {
+      for (const { input } of scope) input.checked = checked;
+      updateSelection();
+    });
+  }
+  updateSelection();
 
   configuration.querySelector("#recipient-settings").addEventListener("click", () => {
     recipientEntry.value = recipient.value;
@@ -142,6 +199,7 @@ if (filters) {
   const cases = [...document.querySelectorAll("[data-result]")];
   const buttons = [...filters.querySelectorAll("[data-filter]")];
   const empty = document.querySelector("#empty-filter");
+  const filteredCount = document.querySelector("#filtered-case-count");
   filters.hidden = false;
   for (const button of buttons) {
     button.addEventListener("click", () => {
@@ -149,7 +207,9 @@ if (filters) {
       for (const row of cases) {
         row.hidden = button.dataset.filter !== "all" && row.dataset.result !== button.dataset.filter;
       }
-      empty.hidden = cases.some((row) => !row.hidden);
+      const count = cases.filter((row) => !row.hidden).length;
+      if (filteredCount) filteredCount.textContent = `${count} 筆`;
+      empty.hidden = count > 0;
     });
   }
 }

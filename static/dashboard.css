@@ -59,6 +59,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.desktop-only { display: none; }
 html { scroll-padding-top: 1rem; }
 body { margin: 0; background: var(--background); color: var(--ink); }
 a { color: var(--accent); }
@@ -130,6 +131,7 @@ legend { width: 100%; padding: 1.15rem 0 .75rem; border-top: 1px solid var(--lin
 .record-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem; overflow-wrap: anywhere; }
 .record-title strong { font-size: .95rem; }
 .record-counts { display: flex; flex-wrap: wrap; gap: .4rem 1rem; font-size: .875rem; }
+.record-counts strong { font-weight: inherit; }
 .history time { color: var(--muted); font-size: .875rem; }
 .empty { padding: 1.15rem 1.35rem; border-top: 1px solid var(--line); color: var(--muted); }
 

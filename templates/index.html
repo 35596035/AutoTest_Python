@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block nav %}<a class="nav-link" href="#history">執行紀錄</a>{% endblock %}
 {% block main %}
-  <div class="page-heading">
-    <h1>執行網頁測試</h1>
+  <div class="page-heading" id="test">
+    <h1><span class="mobile-only">執行網頁測試</span><span class="desktop-only">建立測試任務</span></h1>
     <p>輸入測試站台的參數並選擇案例分類。啟動後，請在 Chrome 視窗手動完成登入。</p>
   </div>
   <div class="dashboard">
@@ -11,7 +11,7 @@
       <input type="hidden" name="recipient_account" id="recipient-account" value="{{ values.get('recipient_account', '') }}">
       <input type="hidden" name="application_system" id="application-system" value="{{ values.get('application_system', '') }}">
       {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
-      <section aria-labelledby="connection-title">
+      <section class="connection-settings" aria-labelledby="connection-title">
         <h2 id="connection-title">連線設定</h2>
         <div class="fields">
           {% for key in ("BASE_URL", "TEST_USERNAME") %}
@@ -48,25 +48,40 @@
         </div>
         <p class="help" id="password-help">使用預設站台與帳號時，測試密碼留白會沿用環境設定。</p>
       </section>
-      <fieldset>
-        <legend>測試分類</legend>
+      <fieldset class="test-scope">
+        <legend><span class="mobile-only">測試分類</span><span class="desktop-only">測試範圍</span></legend>
+        <div class="scope-toolbar desktop-only">
+          <input type="search" id="scope-search" placeholder="搜尋分類或測試案例" aria-label="搜尋分類或測試案例">
+          <button class="secondary" type="button" id="scope-select-all">全選分類</button>
+          <button class="secondary" type="button" id="scope-clear">清除</button>
+        </div>
         <div class="choices">
           {% for key, (name, cases) in categories.items() %}
-            {% if key == 'alerts' %}<div class="choice-with-settings">{% endif %}
-              <label class="choice">
-                <input type="checkbox" name="category" value="{{ key }}" {% if key in selected %}checked{% endif %}>
-                <span>{{ name }}</span>
-              </label>
-            {% if key == 'alerts' %}
-                <button class="secondary" type="button" id="recipient-settings" aria-haspopup="dialog"
-                  aria-controls="recipient-dialog" aria-label="排程與告警設定">設定</button>
+            <div class="scope-group" data-scope-group>
+              <div class="scope-group-head{% if key == 'alerts' %} choice-with-settings{% endif %}">
+                <label class="choice">
+                  <input type="checkbox" name="category" value="{{ key }}" {% if key in selected %}checked{% endif %}>
+                  <span data-scope-name>{{ name }}</span>
+                </label>
+                {% if key == 'alerts' %}
+                  <button class="secondary" type="button" id="recipient-settings" aria-haspopup="dialog"
+                    aria-controls="recipient-dialog" aria-label="排程與告警設定">設定</button>
+                {% endif %}
+                <button class="secondary desktop-only scope-expand" type="button" data-scope-expand
+                  aria-label="{{ name }}的 {{ cases|length }} 項案例" aria-expanded="false"
+                  aria-controls="scope-cases-{{ key }}">{{ cases|length }} 項<span aria-hidden="true"> ▾</span></button>
               </div>
-            {% endif %}
+              <ul class="desktop-only scope-cases" id="scope-cases-{{ key }}" hidden>
+                {% for case in cases %}<li>{{ case.name }}</li>{% endfor %}
+              </ul>
+            </div>
           {% endfor %}
         </div>
+        <p class="desktop-only empty" id="scope-empty" role="status" hidden>找不到符合的測試分類或案例。</p>
         <p class="help">所選分類會執行對應的新增、編輯、刪除與 DAM 規格測試。</p>
       </fieldset>
-      <div class="form-actions">
+      <div class="form-actions start-actions">
+        <output class="desktop-only scope-total" id="scope-total" aria-live="polite"></output>
         <button class="primary" id="start-test" type="submit" {% if values.get('change_password') %}disabled{% endif %}>開始測試</button>
       </div>
       <dialog class="settings-dialog" id="recipient-dialog" aria-labelledby="recipient-dialog-title">
@@ -96,7 +111,7 @@
     </form>
     <section class="panel history" id="history" aria-labelledby="history-title">
       <div class="history-heading">
-        <h2 id="history-title">執行紀錄</h2>
+        <h2 id="history-title"><span class="mobile-only">執行紀錄</span><span class="desktop-only">歷史紀錄</span></h2>
         <span class="muted">保留 {{ retention_days }} 天 · {{ runs|length }} 筆</span>
       </div>
       {% if runs %}
@@ -112,10 +127,11 @@
                 {% if run.counts is not none %}
                   <div class="record-counts">
                     {% for status, label in case_states.items() %}
-                      <span class="{{ status|lower }}">{{ label }} {{ run.counts[status] }}</span>
+                      <span class="{{ status|lower }}"><span>{{ label }}</span> <strong>{{ run.counts[status] }}</strong></span>
                     {% endfor %}
                   </div>
                 {% endif %}
+                <span class="desktop-only history-detail">查看明細</span>
               </a>
             </li>
           {% endfor %}
