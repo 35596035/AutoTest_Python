@@ -267,19 +267,49 @@ if (preview && typeof preview.showModal === "function") {
   const title = document.querySelector("#preview-title");
   const image = document.querySelector("#preview-image");
   const error = document.querySelector("#preview-error");
-  image.addEventListener("load", () => { image.hidden = false; });
-  image.addEventListener("error", () => { error.hidden = false; });
+  const previous = document.querySelector("#preview-previous");
+  const next = document.querySelector("#preview-next");
+  const position = document.querySelector("#preview-position");
+  const links = [...document.querySelectorAll("[data-preview]")];
+  let gallery = [];
+  let current = 0;
+
+  function showScreenshot(index) {
+    const link = gallery[index];
+    if (!link) return;
+    current = index;
+    title.textContent = link.dataset.preview;
+    image.alt = title.textContent;
+    image.hidden = true;
+    error.hidden = true;
+    position.textContent = `${index + 1} / ${gallery.length}`;
+    previous.disabled = index === 0;
+    next.disabled = index === gallery.length - 1;
+    if (document.activeElement === previous && previous.disabled) next.focus();
+    else if (document.activeElement === next && next.disabled) previous.focus();
+    preview.scrollTop = 0;
+    image.src = link.href;
+  }
+
+  image.addEventListener("load", () => { if (preview.open) image.hidden = false; });
+  image.addEventListener("error", () => { if (preview.open) error.hidden = false; });
+  previous.addEventListener("click", () => showScreenshot(current - 1));
+  next.addEventListener("click", () => showScreenshot(current + 1));
+  preview.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      showScreenshot(current + (event.key === "ArrowLeft" ? -1 : 1));
+    }
+  });
   preview.addEventListener("close", () => { image.removeAttribute("src"); });
-  for (const link of document.querySelectorAll("[data-preview]")) {
+  for (const link of links) {
     link.addEventListener("click", (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      title.textContent = link.dataset.preview;
-      image.alt = title.textContent;
-      image.hidden = true;
-      error.hidden = true;
-      image.src = link.href;
+      gallery = links.filter((item) => !item.closest("[hidden]"));
       preview.showModal();
+      showScreenshot(gallery.indexOf(link));
     });
   }
 }

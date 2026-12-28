@@ -112,7 +112,12 @@
     <dialog class="preview" id="preview" aria-labelledby="preview-title">
       <div class="preview-heading">
         <h2 id="preview-title">截圖預覽</h2>
-        <form method="dialog"><button type="submit" autofocus>關閉</button></form>
+        <div class="preview-controls">
+          <button type="button" id="preview-previous">上一張</button>
+          <span class="muted" id="preview-position" aria-live="polite"></span>
+          <button type="button" id="preview-next">下一張</button>
+          <form method="dialog"><button type="submit" autofocus>關閉</button></form>
+        </div>
       </div>
       <p class="notice error" id="preview-error" role="alert" hidden>無法載入這張截圖，檔案可能已移除。</p>
       <img id="preview-image" alt="" hidden>

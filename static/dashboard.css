@@ -221,7 +221,11 @@ th:nth-child(2) { width: 5rem; }
 .image-link { display: inline-block; text-decoration: none; color: var(--accent); }
 .preview { width: min(70rem, 96vw); max-width: 96vw; max-height: 90vh; padding: 0; border: 1px solid var(--line); border-radius: .6rem; color: var(--ink); }
 .preview::backdrop { background: #101f35b8; }
-.preview-heading { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; gap: .7rem; padding: .8rem 1rem; background: var(--paper); border-bottom: 1px solid var(--line); }
+.preview-heading { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .7rem; padding: .8rem 1rem; background: var(--paper); border-bottom: 1px solid var(--line); }
+.preview-heading h2 { overflow-wrap: anywhere; }
+.preview-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.preview-controls button:disabled { opacity: .6; cursor: not-allowed; }
+.preview-controls #preview-position { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .preview img { width: 100%; height: auto; display: block; }
 .preview > .notice { margin: 1rem; }
 
