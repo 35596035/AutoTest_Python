@@ -12,10 +12,27 @@ from unittest.mock import MagicMock, patch
 import main
 import launcher
 import web_app
-from load_env import env_defaults, load_config
+from load_env import Config, env_defaults, load_config
 
 
 class CommandLineTests(unittest.TestCase):
+    def test_browser_can_use_playwrights_bundled_chromium(self):
+        playwright = MagicMock()
+        config = Config(BASE_URL="https://dam.test/login", TEST_USERNAME="qa", TEST_PWD="fixture", TEST_CH_PWD="")
+        with (
+            patch.dict(os.environ, {"DAM_BROWSER_CHANNEL": ""}),
+            patch("load_env.load_config", return_value=config),
+            patch.object(main, "expect"),
+            patch.object(main, "run_cases", return_value=0),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main.run(playwright, ("home",), Path("screenshots"), 180), 0)
+        playwright.chromium.launch.assert_called_once_with(channel=None, headless=False)
+        browser = playwright.chromium.launch.return_value
+        self.assertEqual(browser.new_context.call_args.kwargs["locale"], "zh-TW")
+        page = browser.new_context.return_value.new_page.return_value
+        page.locator.assert_any_call('input[name="captcha"]')
+
     def test_legacy_login_account_loads_as_separate_username_and_company(self):
         with TemporaryDirectory() as folder:
             env = Path(folder) / ".env"
@@ -209,6 +226,22 @@ class WebFlowTests(unittest.TestCase):
         timestamp = (datetime.now(timezone.utc) - timedelta(days=age_days)).timestamp()
         os.utime(summary, (timestamp, timestamp))
         return directory
+
+    def test_configured_container_browser_is_linked_while_waiting_for_login(self):
+        address = "http://127.0.0.1:6080/vnc.html?autoconnect=true"
+        with patch.dict(os.environ, {"DAM_BROWSER_VIEW_URL": address}), patch.object(web_app, "Thread"):
+            client = web_app.create_app(self.root).test_client()
+            client.get("/")
+            with client.session_transaction() as session:
+                token = session["csrf"]
+            run = client.post("/runs", data={
+                "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+                "TEST_PASSWORD": "fixture-password", "category": "home",
+            })
+            self.assertEqual(run.status_code, 303)
+            response = client.get(run.location).get_data(as_text=True)
+            self.assertIn(address, response)
+            self.assertIn("開啟測試瀏覽器", response)
 
     def write_web_run(self, name, age_days, *, finished=True):
         directory = self.root / name

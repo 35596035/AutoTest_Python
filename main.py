@@ -1365,10 +1365,12 @@ def run(
     from load_env import load_config
 
     config = load_config()
-    browser = playwright.chromium.launch(channel="chrome", headless=False)
+    channel = os.environ.get("DAM_BROWSER_CHANNEL", "chrome") or None
+    browser = playwright.chromium.launch(channel=channel, headless=False)
     try:
         context = browser.new_context(
-            ignore_https_errors=True, viewport={"width": 1280, "height": 720}, device_scale_factor=1,
+            ignore_https_errors=True, locale="zh-TW",
+            viewport={"width": 1280, "height": 720}, device_scale_factor=1,
         )
         try:
             page = context.new_page()
@@ -1378,7 +1380,7 @@ def run(
                 select_login_company(page, config.COMPANY_NAME)
             page.locator(USERNAME_SELECTOR).fill(config.TEST_USERNAME)
             page.locator('input[name="password"]').fill(config.TEST_PWD)
-            captcha = page.get_by_role("textbox", name="驗證碼, 點擊圖片刷新", exact=True)
+            captcha = page.locator('input[name="captcha"]')
             captcha.focus()
             print(f"請在 Chrome 輸入驗證碼並按「登入」，等待上限 {login_timeout} 秒。", flush=True)
             expect(button(sidebar(page), "首頁")).to_be_visible(timeout=login_timeout * 1_000)

@@ -1,0 +1,12 @@
+**
+!requirements-web.txt
+!main.py
+!dam_spec.py
+!load_env.py
+!web_app.py
+!templates/
+!templates/**
+!static/
+!static/**
+!docker/
+!docker/start.sh

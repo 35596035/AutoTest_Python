@@ -18,6 +18,9 @@
     <section class="panel run-progress" data-state-url="{{ url_for('state', run_id=run.id) }}"
       data-state="{{ run.state }}">
       <p class="notice" role="status" id="run-message">{{ run.message }}</p>
+      {% if browser_view_url %}
+        <p class="help"><a class="image-link" href="{{ browser_view_url }}" target="_blank" rel="noopener">開啟測試瀏覽器</a></p>
+      {% endif %}
       <p class="help">等待手動登入的時間為 180 秒。</p>
       <noscript><p><a href="{{ url_for('detail', run_id=run.id) }}">重新整理狀態</a></p></noscript>
     </section>

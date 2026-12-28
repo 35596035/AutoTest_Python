@@ -321,9 +321,11 @@ def create_app(
     app.json.ensure_ascii = False
     runs = TestRuns(output_root or (app_directory() / "screenshots"), retention_days)
     runs.prune_history()
+    browser_view_url = os.environ.get("DAM_BROWSER_VIEW_URL", "").strip()
     app.jinja_env.globals.update(
         case_states=CASE_STATES, run_states=RUN_STATES, categories=CATEGORIES,
         active_states=ACTIVE_STATES, screenshots=screenshots,
+        browser_view_url=browser_view_url if target_origin(browser_view_url) else "",
     )
 
     @app.after_request
@@ -477,7 +479,8 @@ if __name__ == "__main__":
         "--retention-days", type=int, default=DEFAULT_RETENTION_DAYS,
         help=f"保留執行紀錄及截圖的天數，預設 {DEFAULT_RETENTION_DAYS}",
     )
+    parser.add_argument("--host", default="127.0.0.1", help="測試台監聽位址")
     args = parser.parse_args()
     if args.retention_days < 1:
         parser.error("--retention-days 必須大於 0")
-    create_app(retention_days=args.retention_days).run(host="127.0.0.1", port=8765, debug=False, load_dotenv=False)
+    create_app(retention_days=args.retention_days).run(host=args.host, port=8765, debug=False, load_dotenv=False)

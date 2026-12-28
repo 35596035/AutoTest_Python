@@ -13,6 +13,25 @@ python -m pip install -r requirements-web.txt "pyinstaller>=6.21,<7"
 python build_exe.py
 ```
 
+## Docker 啟動
+
+在專案根目錄使用 Docker Desktop 的 Linux 容器模式，或已安裝 Docker Engine 及 Compose 2.24 以上的環境。
+
+```powershell
+docker compose up --build -d
+```
+
+開啟 [測試台](http://127.0.0.1:8765/)，選取分類並開始測試。在結果頁點「開啟測試瀏覽器」，或直接開啟 [容器瀏覽器](http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale)。看到 DAM 登入頁後，手動輸入驗證碼並登入。兩個連接埠都僅開放給本機。
+
+Compose 會在啟動時讀取同層的 `.env`。也可以直接在測試台輸入站台、帳號、網域及密碼。容器內建 Chromium，並需要能連線到 DAM 站台。容器時區預設為 `Asia/Taipei`，可用 `DAM_TZ` 調整。 [Playwright Docker 文件](https://playwright.dev/python/docs/docker)
+
+執行紀錄、截圖與上次設定存放在 Docker 的 `screenshots` 資料卷。可用下列命令匯出紀錄及停止測試台。
+
+```powershell
+docker compose cp dam-test:/app/screenshots ./docker-screenshots
+docker compose down
+```
+
 ## 本機測試網站
 
 ```powershell

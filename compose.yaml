@@ -1,0 +1,24 @@
+services:
+  dam-test:
+    build: .
+    init: true
+    shm_size: "1gb"
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      TZ: ${DAM_TZ:-Asia/Taipei}
+    ports:
+      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:6080:6080"
+    volumes:
+      - screenshots:/app/screenshots
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/', timeout=2).close(); urllib.request.urlopen('http://127.0.0.1:6080/vnc.html', timeout=2).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  screenshots:
