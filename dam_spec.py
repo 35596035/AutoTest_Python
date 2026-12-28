@@ -326,10 +326,41 @@ def custom_dialog(page: Page, field: str, operator: str) -> Locator:
     return dialog
 
 
-def type_condition_value(scope: Locator, value: str) -> None:
-    field = scope.get_by_role("textbox").or_(scope.get_by_role("spinbutton"))
-    expect(field).to_have_count(1)
-    field.fill(value)
+def condition_value_control(scope: Locator, preceding_selects: int) -> Locator:
+    return scope.get_by_role("textbox").or_(scope.get_by_role("spinbutton")).or_(
+        scope.get_by_role("combobox").nth(preceding_selects)
+    )
+
+
+def verify_condition_value(field: Locator, value: str) -> None:
+    tag = field.evaluate("(node) => node.tagName")
+    if tag == "INPUT":
+        expect(field).to_have_value(value)
+    elif tag == "SELECT":
+        expect(field.locator("option:checked")).to_have_text(value)
+    else:
+        expect(field).to_have_text(value)
+
+
+def type_condition_value(page: Page, scope: Locator, value: str, *, preceding_selects: int) -> None:
+    field = condition_value_control(scope, preceding_selects)
+    expect(field).to_be_visible()
+    tag, role = field.evaluate("(node) => [node.tagName, node.getAttribute('role')]")
+    if tag == "INPUT":
+        field.fill(value)
+        if role == "combobox":
+            field.press("Enter")
+    elif tag == "SELECT":
+        field.select_option(label=value)
+    else:
+        field.click()
+        menu = page.get_by_role("listbox")
+        expect(menu).to_be_visible()
+        multiple = menu.get_attribute("aria-multiselectable") == "true"
+        menu.get_by_role("option", name=value, exact=True).click()
+        if multiple:
+            page.keyboard.press("Escape")
+    verify_condition_value(field, value)
 
 
 def choose_dataset_reference(page: Page, scope: Locator, name: str) -> None:
@@ -343,7 +374,7 @@ def custom_condition(page: Page, field: str, operator: str, value: str) -> None:
     if operator in ("IN SET", "NOT IN SET"):
         choose_dataset_reference(page, dialog, value)
     else:
-        type_condition_value(dialog, value)
+        type_condition_value(page, dialog, value, preceding_selects=2)
     ui.button(dialog, "儲存").click()
     expect(dialog).to_be_hidden()
     expect(condition_chip(page, field)).to_contain_text(value)
@@ -353,18 +384,19 @@ def condition_chip(page: Page, text: str) -> Locator:
     return ui.content(page).locator(".MuiChip-root").filter(has_text=text)
 
 
-def quick_condition(page: Page, field: str, value: str, *, equal: bool) -> None:
+def quick_condition(page: Page, field: str, value: str, record_ids: set[str], *, equal: bool) -> None:
     grid = ui.report_grid(page)
+    ui.refresh_report(page, grid)
+    expect(grid.get_by_role("progressbar")).to_have_count(0)
     column = grid.get_by_role("columnheader", name=field, exact=True)
     scroller = grid.locator(".MuiDataGrid-virtualScroller")
     while not column.is_visible() and scroll_grid(scroller, "left"):
         pass
     key = column.get_attribute("data-field")
     assert key, f"找不到「{field}」的報表欄位鍵"
-    cells = grid.locator(f'[role="gridcell"][data-field={json.dumps(key)}]').filter(
-        has_text=re.compile(rf"^\s*{re.escape(value)}\s*$"),
-    )
-    cell = cells.first
+    rows = grid.locator('[role="row"][data-id]')
+    targets = ", ".join(f'[role="row"][data-id={json.dumps(record_id)}]' for record_id in sorted(record_ids))
+    cell = grid.locator(targets).locator(f':is([role="gridcell"],[role="cell"])[data-field={json.dumps(key)}]').first
     area = ui.content(page)
     pagination = area.locator(".MuiTablePagination-displayedRows")
     next_page = ui.button(area, "Go to next page")
@@ -374,9 +406,14 @@ def quick_condition(page: Page, field: str, value: str, *, equal: bool) -> None:
         if not next_page.is_enabled():
             raise AssertionError(f"報表清單找不到可用於「{field}」加減號的基準紀錄")
         before = pagination.inner_text()
+        old_ids = rows.evaluate_all("(rows) => rows.map(row => row.dataset.id)")
         next_page.click()
         expect(pagination).not_to_have_text(before)
+        page.wait_for_function("""old => [...document.querySelectorAll('main [role="row"][data-id]')]
+            .some(row => !old.includes(row.dataset.id))
+        """, arg=old_ids, timeout=10_000)
         scroller.evaluate("(node) => { node.scrollTop = 0; }")
+    expect(cell).to_contain_text(value)
     cell.hover()
     family = "Add" if equal else "Remove"
     icon = page.get_by_test_id(re.compile(rf"^{family}(?:Circle(?:Outline|Outlined)?)?Icon$"))
@@ -477,7 +514,7 @@ def create_filter_set(
     if operator == "IN SET":
         choose_dataset_reference(page, rule, value)
     else:
-        type_condition_value(rule, value)
+        type_condition_value(page, rule, value, preceding_selects=1)
     title = f"QA_條件集_{field}_{operator.replace(' ', '_')}_{stamp}"
     name = area.get_by_role("textbox", name="請輸入", exact=True)
     name.fill(title)
@@ -491,7 +528,7 @@ def create_filter_set(
     if operator == "IN SET":
         expect(rule.get_by_role("combobox").last).to_have_value(value)
     else:
-        expect(rule.get_by_role("textbox").or_(rule.get_by_role("spinbutton"))).to_have_value(value)
+        verify_condition_value(condition_value_control(rule, 1), value)
     return fixture
 
 
@@ -624,7 +661,15 @@ def check_referenced_field_change(
         dataset.open(page)
         expect(selector).to_have_text(field)
         return {"referenced_field_locked": True}
-    ui.save_change(page, save, dataset.endpoint, ("PUT", "PATCH"), capture_update=True)
+    try:
+        ui.save_change(page, save, dataset.endpoint, ("PUT", "PATCH"), capture_update=True)
+    except ui.SaveChangeFailed as error:
+        if error.status != 409:
+            raise
+        dataset.open(page)
+        expect(selector).to_have_text(field)
+        check_filter_set_contents(page, condition, dataset)
+        return {"referenced_field_locked": True, "http_status": error.status}
     dataset.open(page)
     expect(selector).to_have_text(alternative)
     expect(area.get_by_text(re.compile(r"^已選資料\s*\(0\)"))).to_be_visible()
@@ -657,7 +702,8 @@ def check_field_filters(
         )
         checks.run(
             f"{field}｜欄位{'＋' if operator == 'IS' else '－'}",
-            partial(query, partial(quick_condition, page, field, value, equal=operator == "IS"), ids, ignore=ignore),
+            partial(query, partial(quick_condition, page, field, value, equal_ids, equal=operator == "IS"), ids,
+                    ignore=ignore),
         )
     if empty_ids:
         checks.results.append({

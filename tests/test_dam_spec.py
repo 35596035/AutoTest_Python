@@ -1,8 +1,10 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+import dam_spec
 from dam_spec import Snapshot, expected_ids, intersection_sample, samples, verify_result
-from main import CaseSkipped, chart_count_groups, checked_response
+from main import CaseSkipped, SaveChangeFailed, chart_count_groups, checked_response
 
 
 class QueryResponseTests(unittest.TestCase):
@@ -103,6 +105,26 @@ class ChartCountTests(unittest.TestCase):
             chart_count_groups({"result": {"chart": {"category": [], "series": []}}})
         with self.assertRaisesRegex(AssertionError, "缺少資料表格列"):
             chart_count_groups({"result": {"chart": {"category": ["qa_reader"], "series": [{"data": [2]}]}}})
+
+
+class ReferencedDatasetTests(unittest.TestCase):
+    def test_conflict_requires_verifying_the_original_field_and_reference(self):
+        dataset = SimpleNamespace(open=MagicMock(), endpoint="/api/valueSet")
+        condition = MagicMock()
+        page = MagicMock()
+        area = MagicMock()
+        with (
+            patch.object(dam_spec.ui, "content", return_value=area),
+            patch.object(dam_spec.ui, "choose_dataset_field"),
+            patch.object(dam_spec.ui, "save_change", side_effect=SaveChangeFailed("PUT", dataset.endpoint, 409)),
+            patch.object(dam_spec, "check_filter_set_contents") as reference,
+            patch.object(dam_spec, "expect") as expect,
+        ):
+            result = dam_spec.check_referenced_field_change(page, dataset, condition, "原欄位", ["替代欄位"])
+        self.assertEqual(result, {"referenced_field_locked": True, "http_status": 409})
+        self.assertEqual(dataset.open.call_count, 2)
+        expect.return_value.to_have_text.assert_called_once_with("原欄位")
+        reference.assert_called_once_with(page, condition, dataset)
 
 
 if __name__ == "__main__":

@@ -51,6 +51,12 @@ class CaseFailed(AssertionError):
         self.data = data
 
 
+class SaveChangeFailed(AssertionError):
+    def __init__(self, method: str, endpoint: str, status: int):
+        super().__init__(f"{method} {endpoint} 回應 HTTP {status}")
+        self.status = status
+
+
 def button(scope: Page | Locator, name: str | re.Pattern) -> Locator:
     return scope.get_by_role("button", name=name, exact=isinstance(name, str))
 
@@ -652,9 +658,7 @@ def add_dataset_value(page: Page, area: Locator, value: str) -> None:
         page.get_by_role("spinbutton", name=re.compile(r"輸入")),
     )
     custom.fill(value)
-    custom.locator("xpath=../../..").get_by_role("button").filter(
-        has=page.get_by_test_id("AddIcon")
-    ).click()
+    custom.press("Enter")
     if custom.is_visible():
         page.keyboard.press("Escape")
     expect(custom).to_be_hidden()
@@ -742,7 +746,7 @@ def save_change(
     response = saved.value
     method = response.request.method
     if not response.ok:
-        raise AssertionError(f"{method} {endpoint} 回應 HTTP {response.status}")
+        raise SaveChangeFailed(method, endpoint, response.status)
 
     operation = {"POST": "create", "DELETE": "delete"}.get(method)
     if capture_update and method in ("PUT", "PATCH"):
@@ -781,6 +785,8 @@ def rename_classification(
     expect(name).not_to_have_value("")
     name.fill(title)
     save_change(page, button(area, "儲存"), endpoint, ("PUT", "PATCH"))
+    if endpoint == "/api/valueSet":
+        expect_route(page, "/value-set/list")
 
 
 def create_regulation(page: Page) -> dict[str, object]:
@@ -877,7 +883,11 @@ def check_crud_lifecycle(
 def remove_crud_record(page: Page, route: str, endpoint: str, title: str, record_id: str) -> None:
     # 儲存回應可能早於清單更新。第一次查無同一筆時，只重新讀取清單。
     for attempt, timeout in enumerate((5_000, 15_000)):
-        grid = open_crud_list(page, route)
+        if attempt == 0 and urlsplit(page.url).path == route:
+            grid = content(page).get_by_role("grid")
+            expect(grid).to_be_visible()
+        else:
+            grid = open_crud_list(page, route)
         updated = crud_row(page, grid, title).and_(grid.locator(f"[data-id={json.dumps(record_id)}]"))
         try:
             expect(updated, f"清單應顯示改名後的同一筆資料「{title}」").to_be_visible(timeout=timeout)
@@ -1060,6 +1070,8 @@ def check_approval_draft(page: Page) -> None:
     expect(name).to_have_value("自動化測試簽核草稿")
     expect(area.get_by_role("checkbox", name="啟用知會", exact=True)).not_to_be_checked()
     button(area, "取消").click()
+    dialog = page.get_by_role("dialog", name="尚未儲存", exact=True)
+    button(dialog, "離開").click()
     expect_route(page, "/approval/list")
 
 
