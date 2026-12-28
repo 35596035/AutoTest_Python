@@ -174,7 +174,12 @@ def icon_button(page: Page, icon: str) -> Locator:
 
 def open_sql_report(page: Page) -> Locator:
     open_report_list(page)
-    open_detail(page, content(page).get_by_role("link", name=REPORT_NAME, exact=True), REPORT_NAME)
+    grid = content(page).get_by_role("grid")
+    expect(grid.get_by_role("columnheader", name="名稱", exact=True)).to_be_visible(timeout=20_000)
+    row = crud_row(page, grid, REPORT_NAME)
+    link = row.get_by_role("link", name=REPORT_NAME, exact=True)
+    expect(link, "搜尋後應找到唯一的 SQL 執行預設報表").to_have_count(1, timeout=20_000)
+    open_detail(page, link, REPORT_NAME)
     time_column = report_grid(page).get_by_role("columnheader", name="SQL 執行時間", exact=True)
     expect(time_column).to_be_visible(timeout=20_000)
     expect(button(content(page), RELATIVE_TIME)).to_be_enabled(timeout=20_000)
@@ -245,7 +250,7 @@ def refresh_query(page: Page, endpoint: str, label: str) -> object:
 
     with page.expect_response(matches, timeout=20_000) as query:
         refresh.click()
-    body = checked_response(query.value, f"{label}查詢", require_json=endpoint == "/api/search")
+    body = checked_response(query.value, f"{label}查詢", require_json=endpoint in ("/api/search", "/api/report/exec"))
     expect(refresh).to_be_enabled(timeout=20_000)
     return body
 
@@ -443,7 +448,7 @@ def verify_saved_chart(page: Page, title: str) -> str:
     return reopened_period
 
 
-def check_chart_creation(page: Page) -> dict[str, object]:
+def prepare_database_user_chart(page: Page) -> Locator:
     open_menu(page, "統計圖表")
     area = content(page)
     button(area, "新增").click()
@@ -455,6 +460,103 @@ def check_chart_creation(page: Page) -> dict[str, object]:
     drag_chart_field(page, fields, CHART_Y_FIELD, "Y 軸")
 
     select_thirty_minutes(page)
+    return area
+
+
+def chart_count(value: object) -> int:
+    if type(value) is int or type(value) is float and value.is_integer():
+        count = int(value)
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+", value.strip()):
+        count = int(value.replace(",", ""))
+    else:
+        raise AssertionError(f"圖表次數應為整數，實際為 {value!r}")
+    assert count >= 0, f"圖表次數不可為負數，實際為 {count}"
+    return count
+
+
+def chart_count_groups(body: object) -> tuple[str, str, dict[str, int]]:
+    result = body.get("result") if isinstance(body, dict) else None
+    assert isinstance(result, dict), "圖表查詢回應缺少 result"
+    chart = result.get("chart")
+    table = result.get("table")
+    if table is None and isinstance(chart, dict) and chart.get("category") == [] and chart.get("series") == []:
+        raise CaseSkipped("測資不足，過去 30 分鐘沒有可核對的資料庫使用者次數")
+    assert isinstance(table, dict) and isinstance(table.get("rows"), list), "圖表查詢回應缺少資料表格列"
+    rows = table["rows"]
+    if not rows and not (isinstance(chart, dict) and chart.get("category")):
+        raise CaseSkipped("測資不足，過去 30 分鐘沒有可核對的資料庫使用者次數")
+
+    assert isinstance(chart, dict), "圖表查詢回應缺少繪圖資料"
+    categories, series = chart.get("category"), chart.get("series")
+    assert isinstance(categories, list) and categories, "圖表回應缺少 X 軸分組"
+    assert isinstance(series, list) and len(series) == 1 and isinstance(series[0], dict), "直條圖應只有一組次數數列"
+    counts = series[0].get("data")
+    assert isinstance(counts, list) and len(counts) == len(categories), "圖表分組數與數列長度不符"
+    grouped = {str(name): chart_count(count) for name, count in zip(categories, counts, strict=True)}
+    assert len(grouped) == len(categories), "圖表回應包含重複分組"
+
+    columns = table.get("columns")
+    assert isinstance(columns, list) and len(columns) == 2, "圖表資料表格應包含資料庫使用者與次數兩欄"
+    assert all(isinstance(column, dict) and isinstance(column.get("field"), str) for column in columns), (
+        "圖表資料表格缺少欄位識別碼"
+    )
+    fields = [column["field"] for column in columns]
+    if fields[1] in ("db_user", CHART_X_FIELD):
+        fields.reverse()
+    category_field, count_field = fields
+    assert category_field != count_field, "圖表資料表格的兩個欄位不可相同"
+    assert all(isinstance(row, dict) and category_field in row and count_field in row for row in rows), (
+        "圖表資料表格列缺少資料庫使用者或次數"
+    )
+    table_groups = {str(row[category_field]): chart_count(row[count_field]) for row in rows}
+    assert len(table_groups) == len(rows) and table_groups == grouped, "圖表數列與 API 資料表格的分組筆數不符"
+    if not sum(grouped.values()):
+        raise CaseSkipped("測資不足，過去 30 分鐘的圖表次數合計為零")
+    return category_field, count_field, grouped
+
+
+def check_database_user_chart_counts(page: Page) -> dict[str, object]:
+    from dam_spec import scroll_grid
+
+    area = prepare_database_user_chart(page)
+    body = refresh_query(page, "/api/report/exec", "圖表")
+    category_field, count_field, expected = chart_count_groups(body)
+    expect(area.locator("svg").filter(has_text=CHART_X_FIELD)).to_be_visible(timeout=20_000)
+    icon_button(page, "MoreHorizIcon").click()
+    button(page, "檢視圖表資料").click()
+    dialog = page.get_by_role("dialog").filter(has=page.get_by_role("grid"))
+    grid = dialog.get_by_role("grid")
+    expect(grid).to_be_visible(timeout=20_000)
+    try:
+        rows = grid.locator("[role=row][data-rowindex]")
+        expect(rows.first).to_be_visible(timeout=20_000)
+        scroller = grid.locator(".MuiDataGrid-virtualScroller")
+        displayed = {}
+        while True:
+            batch = rows.evaluate_all("""(rows, [categoryField, countField]) => rows.map(row => {
+                const cells = [...row.querySelectorAll('[data-field]')];
+                const value = field => cells.find(cell => cell.dataset.field === field)?.textContent.trim();
+                return [row.dataset.rowindex, value(categoryField), value(countField)];
+            })""", [category_field, count_field])
+            for index, category, count in batch:
+                assert category is not None and count is not None, "畫面資料表格缺少使用者或次數欄位"
+                displayed[index] = (category, chart_count(count))
+            if not scroll_grid(scroller, "top"):
+                break
+        assert len(displayed) == len(expected) and dict(displayed.values()) == expected, (
+            f"畫面圖表資料表格與 API 分組筆數不符。"
+            f"預期 {len(expected)} 組、合計 {sum(expected.values())} 筆，"
+            f"畫面 {len(displayed)} 組、合計 {sum(count for _, count in displayed.values())} 筆"
+        )
+        capture_operation_screenshot("圖表資料筆數", has_toast=False)
+    finally:
+        button(dialog, "關閉").click()
+        expect(dialog).to_be_hidden()
+    return {"time_range": THIRTY_MINUTE_PERIOD, "verified_groups": len(expected), "verified_count": sum(expected.values())}
+
+
+def check_chart_creation(page: Page) -> dict[str, object]:
+    area = prepare_database_user_chart(page)
     refresh_query(page, "/api/report/exec", "圖表")
     preview = area.locator("svg").filter(has_text=CHART_X_FIELD)
     no_data = area.get_by_text("此時間區段內沒有資料", exact=True)
@@ -773,9 +875,17 @@ def check_crud_lifecycle(
 
 
 def remove_crud_record(page: Page, route: str, endpoint: str, title: str, record_id: str) -> None:
-    grid = open_crud_list(page, route)
-    updated = crud_row(page, grid, title)
-    expect(updated).to_have_attribute("data-id", record_id)
+    # 儲存回應可能早於清單更新。第一次查無同一筆時，只重新讀取清單。
+    for attempt, timeout in enumerate((5_000, 15_000)):
+        grid = open_crud_list(page, route)
+        updated = crud_row(page, grid, title).and_(grid.locator(f"[data-id={json.dumps(record_id)}]"))
+        try:
+            expect(updated, f"清單應顯示改名後的同一筆資料「{title}」").to_be_visible(timeout=timeout)
+        except AssertionError:
+            if attempt == 1:
+                raise
+        else:
+            break
     print(f"    刪除 {title}", flush=True)
     delete_crud_row(page, grid, updated, endpoint, record_id)
     grid = open_crud_list(page, route)
@@ -1002,6 +1112,7 @@ CATEGORIES: dict[str, tuple[str, tuple[Case, ...]]] = {
     )),
     "charts": ("統計圖表", (
         Case("sql-trend", "搜尋並開啟資料庫 SQL 執行次數趨勢圖", check_chart),
+        Case("database-user-counts", "核對資料庫使用者圖表分組與次數", check_database_user_chart_counts),
         Case("create-chart", "新增資料庫使用者次數圖表、重整並儲存", check_chart_creation, "--create-chart"),
         Case("chart-crud", "新增、編輯及刪除臨時圖表", partial(
             check_crud_lifecycle, create=check_chart_creation, name_key="chart_name",
@@ -1080,6 +1191,7 @@ def run_cases(
     dam_spec: bool = False,
     recipient_account: str = "",
     application_system: str = "",
+    no_screenshot_categories: tuple[str, ...] = (),
 ) -> int:
     start_url = page.url
     enabled = {
@@ -1089,92 +1201,112 @@ def run_cases(
         "--crud": crud,
         "--dam-spec": dam_spec,
     }
+
+    def run_attempt(key: str, category: str, case: Case, *, retry: bool = False) -> dict:
+        screenshot_enabled = key not in no_screenshot_categories
+        filename = f"{case.id}-retry" if retry else case.id
+        result = {"category": category, "id": f"{key}/{case.id}", "name": case.name}
+        if not screenshot_enabled:
+            result["screenshot_enabled"] = False
+        case_enabled = case.required_option is None or enabled[case.required_option]
+        page_errors: list[str] = []
+        status_screenshots: dict[str, str] = {}
+        result_screenshots: dict[str, str] = {}
+        operation_screenshot_errors: dict[str, str] = {}
+
+        def record_page_error(error: Error) -> None:
+            page_errors.append(str(error))
+
+        def record_operation(operation: str, has_toast: bool, source: Page | None) -> None:
+            kind = "status" if has_toast else "result"
+            screenshots = status_screenshots if has_toast else result_screenshots
+            sequence = 1
+            label = operation
+            while label in screenshots or f"{label}-{kind}" in operation_screenshot_errors:
+                sequence += 1
+                label = f"{operation}-{sequence}"
+            screenshot = Path(key) / f"{filename}-{label}-{kind}.png"
+            screen = source or page
+            try:
+                if has_toast:
+                    toast = screen.get_by_role("alert").filter(has_text=STATUS_MESSAGES[operation]).last
+                    expect(toast).to_be_in_viewport(ratio=0.9, timeout=8_000)
+                (output_dir / screenshot).parent.mkdir(parents=True, exist_ok=True)
+                screen.screenshot(path=output_dir / screenshot, timeout=5_000)
+            except (AssertionError, Error, OSError) as error:
+                operation_screenshot_errors[f"{label}-{kind}"] = str(error).strip()
+            else:
+                screenshots[label] = screenshot.as_posix()
+
+        page.on("pageerror", record_page_error)
+        screenshot_token = operation_screenshot_recorder.set(record_operation if screenshot_enabled else None)
+        recipient_token = recipient_account_for_run.set(recipient_account)
+        system_token = application_system_for_run.set(application_system)
+        try:
+            if not case_enabled:
+                raise CaseSkipped(f"使用 {case.required_option} 執行此案例")
+            page.goto(start_url, wait_until="domcontentloaded")
+            expect(button(sidebar(page), "首頁")).to_be_visible()
+            data = case.action(page)
+        except CaseSkipped as error:
+            result.update(status="SKIP", detail=str(error))
+            if error.data:
+                result["data"] = error.data
+        except (AssertionError, Error) as error:
+            result.update(status="FAIL", detail=str(error).strip())
+            if isinstance(error, CaseFailed):
+                result["data"] = error.data
+            if page_errors:
+                result["page_errors"] = page_errors
+        else:
+            result["status"] = "PASS"
+            if data:
+                result["data"] = data
+        finally:
+            application_system_for_run.reset(system_token)
+            recipient_account_for_run.reset(recipient_token)
+            operation_screenshot_recorder.reset(screenshot_token)
+            page.remove_listener("pageerror", record_page_error)
+
+        if status_screenshots:
+            result["status_screenshots"] = status_screenshots
+        if result_screenshots:
+            result["result_screenshots"] = result_screenshots
+        if operation_screenshot_errors:
+            result["operation_screenshot_errors"] = operation_screenshot_errors
+            if result["status"] == "PASS":
+                result.update(status="FAIL", detail="操作截圖取得失敗，詳見 operation_screenshot_errors。")
+
+        if (
+            screenshot_enabled and case_enabled
+            and not page.is_closed() and not page.locator(USERNAME_SELECTOR).is_visible()
+        ):
+            screenshot = Path(key) / f"{filename}.png"
+            try:
+                (output_dir / screenshot).parent.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=output_dir / screenshot, full_page=True, timeout=5_000)
+            except (Error, OSError) as error:
+                result["screenshot_error"] = str(error).splitlines()[0]
+            else:
+                result["screenshot"] = screenshot.as_posix()
+
+        return result
+
     results = []
     for key in categories:
         category, cases = CATEGORIES[key]
         print(f"\n【{category}】", flush=True)
         for case in cases:
-            result = {"category": category, "id": f"{key}/{case.id}", "name": case.name}
-            case_enabled = case.required_option is None or enabled[case.required_option]
+            result = run_attempt(key, category, case)
+            if result["status"] == "FAIL" and not page.is_closed():
+                print(f"  [重試] {case.name}", flush=True)
+                first_attempt = result
+                result = run_attempt(key, category, case, retry=True)
+                result["first_attempt"] = first_attempt
+                result["retry_status"] = result["status"]
+                if result["status"] == "SKIP":
+                    result.update(status="FAIL", detail=f"重試略過。{result['detail']}")
             results.append(result)
-            page_errors: list[str] = []
-            status_screenshots: dict[str, str] = {}
-            result_screenshots: dict[str, str] = {}
-            operation_screenshot_errors: dict[str, str] = {}
-
-            def record_page_error(error: Error) -> None:
-                page_errors.append(str(error))
-
-            def record_operation(operation: str, has_toast: bool, source: Page | None) -> None:
-                kind = "status" if has_toast else "result"
-                screenshots = status_screenshots if has_toast else result_screenshots
-                sequence = 1
-                label = operation
-                while label in screenshots or f"{label}-{kind}" in operation_screenshot_errors:
-                    sequence += 1
-                    label = f"{operation}-{sequence}"
-                screenshot = Path(key) / f"{case.id}-{label}-{kind}.png"
-                screen = source or page
-                try:
-                    if has_toast:
-                        toast = screen.get_by_role("alert").filter(has_text=STATUS_MESSAGES[operation]).last
-                        expect(toast).to_be_in_viewport(ratio=0.9, timeout=8_000)
-                    (output_dir / screenshot).parent.mkdir(parents=True, exist_ok=True)
-                    screen.screenshot(path=output_dir / screenshot, timeout=5_000)
-                except (AssertionError, Error, OSError) as error:
-                    operation_screenshot_errors[f"{label}-{kind}"] = str(error).strip()
-                else:
-                    screenshots[label] = screenshot.as_posix()
-
-            page.on("pageerror", record_page_error)
-            screenshot_token = operation_screenshot_recorder.set(record_operation)
-            recipient_token = recipient_account_for_run.set(recipient_account)
-            system_token = application_system_for_run.set(application_system)
-            try:
-                if not case_enabled:
-                    raise CaseSkipped(f"使用 {case.required_option} 執行此案例")
-                page.goto(start_url, wait_until="domcontentloaded")
-                expect(button(sidebar(page), "首頁")).to_be_visible()
-                data = case.action(page)
-            except CaseSkipped as error:
-                result.update(status="SKIP", detail=str(error))
-                if error.data:
-                    result["data"] = error.data
-            except (AssertionError, Error) as error:
-                result.update(status="FAIL", detail=str(error).strip())
-                if isinstance(error, CaseFailed):
-                    result["data"] = error.data
-                if page_errors:
-                    result["page_errors"] = page_errors
-            else:
-                result["status"] = "PASS"
-                if data:
-                    result["data"] = data
-            finally:
-                application_system_for_run.reset(system_token)
-                recipient_account_for_run.reset(recipient_token)
-                operation_screenshot_recorder.reset(screenshot_token)
-                page.remove_listener("pageerror", record_page_error)
-
-            if status_screenshots:
-                result["status_screenshots"] = status_screenshots
-            if result_screenshots:
-                result["result_screenshots"] = result_screenshots
-            if operation_screenshot_errors:
-                result["operation_screenshot_errors"] = operation_screenshot_errors
-                if result["status"] == "PASS":
-                    result.update(status="FAIL", detail="操作截圖取得失敗，詳見 operation_screenshot_errors。")
-
-            if case_enabled and not page.is_closed() and not page.locator(USERNAME_SELECTOR).is_visible():
-                screenshot = Path(key) / f"{case.id}.png"
-                try:
-                    (output_dir / screenshot).parent.mkdir(parents=True, exist_ok=True)
-                    page.screenshot(path=output_dir / screenshot, full_page=True, timeout=5_000)
-                except (Error, OSError) as error:
-                    result["screenshot_error"] = str(error).splitlines()[0]
-                else:
-                    result["screenshot"] = screenshot.as_posix()
-
             print(f"  [{result['status']}] {case.name}", flush=True)
             if result.get("detail"):
                 print(f"    {result['detail'].splitlines()[0]}", flush=True)
@@ -1216,6 +1348,7 @@ def run(
     dam_spec: bool = False,
     recipient_account: str = "",
     application_system: str = "",
+    no_screenshot_categories: tuple[str, ...] = (),
 ) -> int:
     from load_env import load_config
 
@@ -1246,6 +1379,7 @@ def run(
                 dam_spec=dam_spec,
                 recipient_account=recipient_account,
                 application_system=application_system,
+                no_screenshot_categories=no_screenshot_categories,
             )
         finally:
             context.close()
@@ -1257,6 +1391,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DAM+ 網頁功能點擊測試")
     parser.add_argument("--list", action="store_true", help="列出功能分類與測試案例")
     parser.add_argument("--category", action="append", choices=CATEGORIES, help="指定分類，可重複使用。省略時執行完整測試")
+    parser.add_argument(
+        "--no-screenshot-category", action="append", choices=CATEGORIES, default=[],
+        help="指定不截圖的分類，可重複使用",
+    )
     parser.add_argument("--create-report", action="store_true", help="指定報表分類時，一併執行新增報表")
     parser.add_argument("--create-chart", action="store_true", help="指定圖表分類時，一併執行新增圖表")
     parser.add_argument("--create-classification", action="store_true", help="指定資料分類時，一併執行新增資料集與條件集")
@@ -1301,6 +1439,7 @@ def main(argv: list[str] | None = None) -> int:
                 dam_spec=full_suite or args.dam_spec,
                 recipient_account=args.recipient_account.strip(),
                 application_system=args.application_system.strip(),
+                no_screenshot_categories=tuple(args.no_screenshot_category),
             )
     except (AssertionError, Error, KeyError, OSError) as error:
         print(f"測試執行中止。{str(error).strip().splitlines()[0]}")

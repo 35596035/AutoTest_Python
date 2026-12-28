@@ -10,7 +10,16 @@
       <input type="hidden" name="csrf" value="{{ token }}">
       <input type="hidden" name="recipient_account" id="recipient-account" value="{{ values.get('recipient_account', '') }}">
       <input type="hidden" name="application_system" id="application-system" value="{{ values.get('application_system', '') }}">
+      <input type="hidden" name="screenshot_preferences" value="1">
       {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+      <section class="last-settings" aria-labelledby="last-settings-title">
+        <div>
+          <h2 id="last-settings-title">沿用上次測試設定</h2>
+          <p class="help" id="last-settings-status" aria-live="polite">{% if last_settings %}帶入上次的連線設定、測試範圍與截圖偏好。{% else %}開始一次測試後，這裡就能套用該次設定。{% endif %}</p>
+        </div>
+        <button class="secondary" type="button" id="apply-last-settings" {% if not last_settings %}disabled{% endif %}>套用上次設定</button>
+        <script type="application/json" id="last-settings-data">{{ last_settings|tojson }}</script>
+      </section>
       <section class="connection-settings" aria-labelledby="connection-title">
         <h2 id="connection-title">連線設定</h2>
         <div class="fields">
@@ -53,7 +62,13 @@
             </div>
           </div>
         </div>
-        <p class="help" id="password-help">使用預設站台、帳號與網域時，測試密碼留白會沿用環境設定。</p>
+        <p class="help" id="password-help">
+          {% if has_environment_password %}
+            已讀到環境密碼。使用預設站台、帳號與網域時，留白即可沿用。
+          {% else %}
+            尚未讀到環境密碼。請填寫測試密碼，或設定 <code>.env</code> 的 <code>TEST_PASSWORD</code>。
+          {% endif %}
+        </p>
       </section>
       <fieldset class="test-scope">
         <legend><span class="mobile-only">測試分類</span><span class="desktop-only">測試範圍</span></legend>
@@ -88,6 +103,11 @@
                   <button class="secondary" type="button" id="recipient-settings" aria-haspopup="dialog"
                     aria-controls="recipient-dialog" aria-label="排程與告警設定">設定</button>
                 {% endif %}
+                <label class="capture-choice">
+                  <input type="checkbox" name="screenshot_category" value="{{ key }}" aria-label="{{ name }}截圖"
+                    {% if key in values.get('screenshot_categories', categories) %}checked{% endif %}>
+                  <span>截圖</span>
+                </label>
                 <button class="secondary desktop-only scope-expand" type="button" data-scope-expand
                   aria-label="{{ name }}的 {{ cases|length }} 項案例" aria-expanded="false"
                   aria-controls="scope-cases-{{ key }}">{{ cases|length }} 項<span aria-hidden="true"> ▾</span></button>
@@ -99,11 +119,16 @@
           {% endfor %}
         </div>
         <p class="desktop-only empty" id="scope-empty" role="status" hidden>找不到符合的測試分類或案例。</p>
-        <p class="help">所選分類會執行對應的新增、編輯、刪除與 DAM 規格測試。</p>
+        <p class="help">所選分類會執行對應的新增、編輯、刪除與 DAM 規格測試。「開始測試」依各分類的截圖勾選執行。</p>
       </fieldset>
       <div class="form-actions start-actions">
         <output class="desktop-only scope-total" id="scope-total" aria-live="polite"></output>
-        <button class="primary" id="start-test" type="submit" {% if values.get('change_password') %}disabled{% endif %}>開始測試</button>
+        <div class="run-buttons">
+          <button class="primary" id="start-test" type="submit" name="screenshot_mode" value="configured"
+            {% if values.get('change_password') %}disabled{% endif %}>開始測試</button>
+          <button class="secondary" id="start-without-screenshots" type="submit" name="screenshot_mode" value="none"
+            {% if values.get('change_password') %}disabled{% endif %}>無截圖測試</button>
+        </div>
       </div>
       <dialog class="settings-dialog" id="recipient-dialog" aria-labelledby="recipient-dialog-title">
         <h2 id="recipient-dialog-title">排程與告警設定</h2>

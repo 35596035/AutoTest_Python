@@ -498,10 +498,23 @@ def create_filter_set(
 def toggle_filter_set(page: Page, name: str, *, apply: bool) -> None:
     area = ui.content(page)
     ui.button(area, "套用條件").click()
-    dialog = page.get_by_role("dialog", name="過濾條件", exact=True)
-    ui.button(dialog, name).click()
-    count = 1 if apply else 0
-    expect(dialog.get_by_text(re.compile(rf"^已選取[：:]\s*{count}\s*個$"))).to_be_visible()
+    dialog = page.get_by_role("dialog").filter(has=page.get_by_text("過濾條件", exact=True))
+    expect(dialog).to_be_visible()
+    # 法規與條件集各有搜尋框，且條件項目是可點擊的卡片。
+    heading = dialog.get_by_text("條件集", exact=True)
+    search = heading.locator("..").get_by_placeholder("搜尋", exact=True)
+    expect(search).to_be_editable()
+    search.fill(name)
+    option = heading.locator("xpath=../..").get_by_text(name, exact=True)
+    expect(option, f"條件集選單載入後應找到唯一項目「{name}」").to_have_count(1, timeout=20_000)
+    count_pattern = re.compile(r"^已選取[：:]\s*(\d+)\s*個$")
+    selection = dialog.get_by_text(count_pattern)
+    expect(selection).to_be_visible()
+    before = count_pattern.fullmatch(selection.inner_text().strip())
+    assert before, "無法讀取條件集目前的選取數"
+    count = int(before[1]) + (1 if apply else -1)
+    option.click()
+    expect(selection).to_have_text(re.compile(rf"^已選取[：:]\s*{count}\s*個$"))
     ui.button(dialog, "確認").click()
     expect(dialog).to_be_hidden()
 

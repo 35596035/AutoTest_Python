@@ -57,6 +57,16 @@
                   <td>
                     <span class="case-category">{{ case.category|default('') }}</span>
                     <strong class="case-name">{{ case.name|default(case.id|default('未命名案例')) }}</strong>
+                    {% if case.first_attempt %}
+                      <details class="case-detail">
+                        <summary>首次失敗，重試{{ case_states.get(case.retry_status, '未知') }}</summary>
+                        {% if case.first_attempt.detail %}<pre>{{ case.first_attempt.detail }}</pre>{% endif %}
+                        {% if case.first_attempt.data %}<pre>{{ case.first_attempt.data|tojson(indent=2) }}</pre>{% endif %}
+                        {% for error in case.first_attempt.page_errors|default([]) %}<pre>{{ error }}</pre>{% endfor %}
+                        {% if case.first_attempt.screenshot_error %}<pre>{{ case.first_attempt.screenshot_error }}</pre>{% endif %}
+                        {% if case.first_attempt.operation_screenshot_errors %}<pre>{{ case.first_attempt.operation_screenshot_errors|tojson(indent=2) }}</pre>{% endif %}
+                      </details>
+                    {% endif %}
                     {% if case.detail or case.data or case.page_errors or case.screenshot_error or case.operation_screenshot_errors %}
                       <details class="case-detail">
                         <summary>
@@ -83,6 +93,8 @@
                             data-preview="{{ case.name|default('測試') }} · {{ label }}" target="_blank" rel="noopener">{{ label }}</a>
                         {% endfor %}
                       </div>
+                    {% elif case.screenshot_enabled is sameas false %}
+                      <span class="muted">依設定未截圖</span>
                     {% else %}
                       <span class="muted">無截圖</span>
                     {% endif %}

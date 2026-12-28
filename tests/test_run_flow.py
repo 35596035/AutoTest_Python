@@ -107,6 +107,90 @@ class CommandLineTests(unittest.TestCase):
             self.assertTrue((destination / executed["screenshot"]).is_file())
             self.assertNotIn("screenshot", disabled)
 
+    def test_screenshot_settings_apply_to_operation_and_final_images_by_category(self):
+        def record_operation(page):
+            main.capture_operation_screenshot("create", has_toast=True, page=page)
+            main.capture_operation_screenshot("清單", has_toast=False, page=page)
+            return {"assertion": "checked"}
+
+        def skipped(page):
+            record_operation(page)
+            raise main.CaseSkipped("測資不足")
+
+        page = MagicMock()
+        page.is_closed.return_value = False
+        page.locator.return_value.is_visible.return_value = False
+        page.screenshot.side_effect = lambda path, **kwargs: path.write_bytes(b"image")
+        cases = {
+            "reports": ("報表", (main.Case("succeeded", "成功", record_operation),)),
+            "charts": ("圖表", (main.Case("skipped", "略過", skipped),)),
+        }
+        with (
+            TemporaryDirectory() as output,
+            patch.dict(main.CATEGORIES, cases, clear=True),
+            patch.object(main, "expect"),
+            redirect_stdout(io.StringIO()),
+        ):
+            destination = Path(output)
+            for name, excluded, expected_images in (
+                ("mixed", ("charts",), {"reports/succeeded.png", "reports/succeeded-create-status.png",
+                                         "reports/succeeded-清單-result.png"}),
+                ("none", ("reports", "charts"), set()),
+            ):
+                with self.subTest(name=name):
+                    directory = destination / name
+                    self.assertEqual(
+                        main.run_cases(page, tuple(cases), directory, no_screenshot_categories=excluded), 0,
+                    )
+                    report = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+                    passed, skipped_case = report["results"]
+                    self.assertEqual(passed["data"], {"assertion": "checked"})
+                    self.assertEqual(skipped_case["status"], "SKIP")
+                    self.assertEqual(skipped_case["detail"], "測資不足")
+                    self.assertFalse(skipped_case["screenshot_enabled"])
+                    self.assertEqual({item.relative_to(directory).as_posix() for item in directory.rglob("*.png")},
+                                     expected_images)
+
+    def test_failed_cases_retry_once_and_keep_separate_evidence(self):
+        page = MagicMock()
+        page.is_closed.return_value = False
+        page.locator.return_value.is_visible.return_value = False
+        page.screenshot.side_effect = lambda path, **kwargs: path.write_bytes(b"image")
+        passes_on_retry = MagicMock(side_effect=[AssertionError("首次失敗"), {"checked": True}])
+        fails_on_retry = MagicMock(side_effect=[AssertionError("首次失敗"), AssertionError("仍然失敗")])
+        skips_on_retry = MagicMock(side_effect=[AssertionError("首次失敗"), main.CaseSkipped("測資不足")])
+        skipped = MagicMock(side_effect=main.CaseSkipped("測資不足"))
+        cases = (
+            main.Case("recovered", "重試通過", passes_on_retry),
+            main.Case("failed", "重試失敗", fails_on_retry),
+            main.Case("skipped-retry", "重試略過", skips_on_retry),
+            main.Case("skipped", "略過", skipped),
+        )
+        with (
+            TemporaryDirectory() as output,
+            patch.dict(main.CATEGORIES, {"reports": ("報表", cases)}),
+            patch.object(main, "expect"),
+            redirect_stdout(io.StringIO()),
+        ):
+            directory = Path(output)
+            self.assertEqual(main.run_cases(page, ("reports",), directory), 1)
+            report = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+            recovered, failed, retry_skipped, originally_skipped = report["results"]
+            self.assertEqual(report["counts"], {"PASS": 1, "FAIL": 2, "SKIP": 1})
+            self.assertEqual(recovered["status"], "PASS")
+            self.assertEqual(recovered["first_attempt"]["detail"], "首次失敗")
+            first = recovered["first_attempt"]["screenshot"]
+            retry = recovered["screenshot"]
+            self.assertNotEqual(first, retry)
+            self.assertTrue((directory / first).is_file())
+            self.assertTrue((directory / retry).is_file())
+            self.assertEqual(failed["detail"], "仍然失敗")
+            self.assertEqual(retry_skipped["retry_status"], "SKIP")
+            self.assertEqual(retry_skipped["status"], "FAIL")
+            self.assertNotIn("first_attempt", originally_skipped)
+            self.assertEqual([action.call_count for action in (passes_on_retry, fails_on_retry, skips_on_retry, skipped)],
+                             [2, 2, 2, 1])
+
 
 class WebFlowTests(unittest.TestCase):
     def setUp(self):
@@ -171,6 +255,57 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(environment[main.RECIPIENT_ACCOUNT_ENV], "qa-recipient@example.test")
         self.assertEqual(environment[main.APPLICATION_SYSTEM_ENV], "QA System")
         self.assertEqual(environment["TEST_CHANGE_PASSWORD"], "fixture-new-password")
+
+    def test_screenshot_preferences_reach_worker_and_global_mode_overrides_them(self):
+        for mode, enabled, expected in (
+            ("configured", ["reports"], ("charts",)),
+            ("none", ["reports", "charts"], ("reports", "charts")),
+            ("configured", [], ("reports", "charts")),
+        ):
+            with self.subTest(mode=mode, enabled=enabled):
+                client = web_app.create_app(self.root).test_client()
+                client.get("/")
+                with client.session_transaction() as session:
+                    token = session["csrf"]
+                with patch.object(web_app, "Thread") as thread, patch.object(web_app.subprocess, "Popen") as popen:
+                    response = client.post("/runs", data={
+                        "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+                        "TEST_PASSWORD": "fixture-password", "category": ["reports", "charts"],
+                        "screenshot_preferences": "1", "screenshot_category": enabled, "screenshot_mode": mode,
+                    })
+                    self.assertEqual(response.status_code, 303)
+                    job = thread.call_args.kwargs
+                    job["target"](*job["args"])
+                command = popen.call_args.args[0]
+                self.assertEqual(tuple(command[i + 1] for i, arg in enumerate(command)
+                                       if arg == "--no-screenshot-category"), expected)
+
+    def test_last_settings_survive_restart_without_passwords(self):
+        client = web_app.create_app(self.root).test_client()
+        empty = client.get("/").get_data(as_text=True)
+        self.assertIn('id="apply-last-settings" disabled', empty)
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        with patch.object(web_app, "Thread"):
+            response = client.post("/runs", data={
+                "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+                "COMPANY_NAME": "abc.com", "TEST_PASSWORD": "fixture-password", "change_password": "1",
+                "TEST_CHANGE_PASSWORD": "fixture-new", "category": ["reports", "alerts"],
+                "screenshot_preferences": "1", "screenshot_category": ["reports"], "screenshot_mode": "none",
+                "recipient_account": "qa@abc.com", "application_system": "QA System",
+            })
+        self.assertEqual(response.status_code, 303)
+        preset = (self.root / web_app.LAST_SETTINGS).read_text(encoding="utf-8")
+        self.assertNotIn("fixture-password", preset)
+        self.assertNotIn("fixture-new", preset)
+        self.assertEqual(json.loads(preset), {
+            "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa", "COMPANY_NAME": "abc.com",
+            "role": "", "change_password": True, "categories": ["reports", "alerts"], "screenshot_categories": [],
+            "recipient_account": "qa@abc.com", "application_system": "QA System",
+        })
+        fresh = web_app.create_app(self.root).test_client().get("/").get_data(as_text=True)
+        self.assertIn("QA System", fresh)
+        self.assertNotIn('id="apply-last-settings" disabled', fresh)
 
     def test_submission_only_runs_categories_allowed_for_the_selected_role(self):
         client = web_app.create_app(self.root).test_client()
@@ -263,6 +398,7 @@ class WebFlowTests(unittest.TestCase):
         ):
             form = client.get("/").get_data(as_text=True)
             self.assertIn('name="COMPANY_NAME" type="text" value="abc.com"', form)
+            self.assertIn("已讀到環境密碼", form)
             self.assertNotIn(defaults["TEST_PASSWORD"], form)
             with client.session_transaction() as session:
                 token = session["csrf"]
@@ -270,7 +406,9 @@ class WebFlowTests(unittest.TestCase):
                 "csrf": token, "category": "home", "BASE_URL": defaults["BASE_URL"],
                 "TEST_USERNAME": "qa", "COMPANY_NAME": "other.test",
             }
-            self.assertEqual(client.post("/runs", data=fields).status_code, 400)
+            mismatch = client.post("/runs", data=fields)
+            self.assertEqual(mismatch.status_code, 400)
+            self.assertIn("站台來源、帳號或網域與環境預設不同", mismatch.get_data(as_text=True))
             start.assert_not_called()
             fields["COMPANY_NAME"] = "abc.com"
             self.assertEqual(client.post("/runs", data=fields).status_code, 303)

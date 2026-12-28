@@ -45,6 +45,7 @@ if (configuration) {
   const newPassword = configuration.querySelector("#TEST_CHANGE_PASSWORD");
   const newPasswordField = configuration.querySelector("#change-password-field");
   const start = configuration.querySelector("#start-test");
+  const startWithoutScreenshots = configuration.querySelector("#start-without-screenshots");
   const desktop = window.matchMedia("(min-width: 64rem)");
   const scope = [...configuration.querySelectorAll("[data-scope-group]")].map((group) => ({
     group,
@@ -57,6 +58,7 @@ if (configuration) {
   const scopeSearch = configuration.querySelector("#scope-search");
   const scopeEmpty = configuration.querySelector("#scope-empty");
   let applicationConfirmed = false;
+  let pendingStart = start;
 
   function showPassword(toggle, visible) {
     const input = document.getElementById(toggle.dataset.passwordToggle);
@@ -75,8 +77,10 @@ if (configuration) {
       newPassword.value = "";
       showPassword(newPasswordField.querySelector("[data-password-toggle]"), false);
     }
-    start.disabled = (enabled && !newPassword.value.trim()) ||
+    const disabled = (enabled && !newPassword.value.trim()) ||
       ((desktop.matches || scopeRole.value !== "") && !scope.some(isSelected));
+    start.disabled = disabled;
+    startWithoutScreenshots.disabled = disabled;
   }
 
   function isSelected({ input }) {
@@ -143,6 +147,29 @@ if (configuration) {
   }
   updateRoleScope();
 
+  configuration.querySelector("#apply-last-settings").addEventListener("click", () => {
+    const settings = JSON.parse(configuration.querySelector("#last-settings-data").textContent);
+    for (const name of ["BASE_URL", "TEST_USERNAME", "COMPANY_NAME", "recipient_account", "application_system"]) {
+      configuration.elements.namedItem(name).value = settings[name] ?? "";
+    }
+    scopeRole.value = settings.role ?? "";
+    if (scopeRole.selectedIndex === -1) scopeRole.value = "";
+    const categories = new Set(settings.categories);
+    const screenshotCategories = new Set(settings.screenshot_categories);
+    for (const { group, input } of scope) {
+      input.checked = categories.has(input.value);
+      group.querySelector('input[name="screenshot_category"]').checked = screenshotCategories.has(input.value);
+    }
+    changePassword.checked = settings.change_password === true;
+    for (const toggle of configuration.querySelectorAll("[data-password-toggle]")) {
+      document.getElementById(toggle.dataset.passwordToggle).value = "";
+      showPassword(toggle, false);
+    }
+    scopeSearch.value = "";
+    updateRoleScope();
+    configuration.querySelector("#last-settings-status").textContent = "已套用上次測試設定。";
+  });
+
   configuration.querySelector("#recipient-settings").addEventListener("click", () => {
     recipientEntry.value = recipient.value;
     recipientDialog.showModal();
@@ -169,7 +196,7 @@ if (configuration) {
     applicationDialog.close();
     applicationConfirmed = true;
     try {
-      configuration.requestSubmit(start);
+      configuration.requestSubmit(pendingStart);
     } finally {
       applicationConfirmed = false;
     }
@@ -180,6 +207,7 @@ if (configuration) {
       event.preventDefault();
     } else if (!alerts.disabled && alerts.checked && !applicationConfirmed) {
       event.preventDefault();
+      pendingStart = event.submitter || start;
       applicationEntry.value = application.value;
       applicationDialog.showModal();
       applicationEntry.focus();

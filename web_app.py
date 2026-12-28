@@ -21,6 +21,7 @@ from main import APPLICATION_SYSTEM_ENV, CATEGORIES, LOGIN_DOMAIN_ERROR, RECIPIE
 PROJECT_DIR = Path(__file__).resolve().parent
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 RUN_MARKER = "web-run.json"
+LAST_SETTINGS = "last-settings.json"
 SUMMARY = "summary.json"
 DEFAULT_RETENTION_DAYS = 7
 logger = logging.getLogger(__name__)
@@ -82,8 +83,17 @@ def read_json(directory: Path, name: str) -> dict | None:
 
 
 def screenshots(case: dict):
+    first_attempt = case.get("first_attempt")
+    if isinstance(first_attempt, dict):
+        yield from attempt_screenshots(first_attempt, "首次 · ")
+        yield from attempt_screenshots(case, "重試 · ")
+    else:
+        yield from attempt_screenshots(case, "")
+
+
+def attempt_screenshots(case: dict, prefix: str):
     if isinstance(case.get("screenshot"), str):
-        yield "案例截圖", case["screenshot"]
+        yield f"{prefix}案例截圖", case["screenshot"]
     for field, kind in (("status_screenshots", "成功提示"), ("result_screenshots", "操作結果")):
         files = case.get(field)
         if isinstance(files, dict):
@@ -93,7 +103,7 @@ def screenshots(case: dict):
                     label = {"create": "新增", "update": "編輯", "delete": "刪除"}.get(action, action)
                     if sequence:
                         label = f"{label} {sequence}"
-                    yield f"{label} · {kind}", path
+                    yield f"{prefix}{label} · {kind}", path
 
 
 class TestRuns:
@@ -106,7 +116,10 @@ class TestRuns:
         self.active_id = None
         self.phase = None
 
-    def start(self, environment: dict[str, str], categories: list[str]) -> str | None:
+    def start(
+        self, environment: dict[str, str], categories: list[str], *,
+        no_screenshot_categories: tuple[str, ...] = (), preset: dict | None = None,
+    ) -> str | None:
         with self.lock:
             if self.active_id is not None:
                 return None
@@ -115,10 +128,23 @@ class TestRuns:
             directory = self.root / run_id
             directory.mkdir(parents=True, exist_ok=False)
             metadata = {"started_at": now.isoformat(timespec="seconds"), "categories": categories}
+            if no_screenshot_categories:
+                metadata["no_screenshot_categories"] = no_screenshot_categories
             self.write_marker(directory, metadata)
             self.active_id = run_id
             self.phase = "starting"
             Thread(target=self.execute, args=(directory, metadata, environment), daemon=True).start()
+            if preset is not None:
+                pending = self.root / f".settings-{token_hex(8)}.tmp"
+                try:
+                    pending.write_text(json.dumps(preset, ensure_ascii=False), encoding="utf-8")
+                    pending.replace(self.root / LAST_SETTINGS)
+                except OSError:
+                    logger.warning("無法儲存上次測試設定", exc_info=True)
+                    try:
+                        pending.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("無法清理測試設定暫存檔", exc_info=True)
             return run_id
 
     @staticmethod
@@ -131,6 +157,8 @@ class TestRuns:
         command = [sys.executable, *entry, "--output", str(directory)]
         for category in metadata["categories"]:
             command.extend(("--category", category))
+        for category in metadata.get("no_screenshot_categories", ()):
+            command.extend(("--no-screenshot-category", category))
         command.extend(dict.fromkeys(
             case.required_option
             for category in metadata["categories"]
@@ -306,11 +334,15 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         return response
 
-    def form(values, selected, error="", status=200):
+    def form(values, selected, error="", status=200, *, defaults=None):
         token = session.setdefault("csrf", token_hex(32))
+        if defaults is None:
+            defaults = env_defaults()
         return render_template(
             "index.html", fields=FIELD_LABELS, values=values, selected=selected, role_scopes=ROLE_SCOPES,
             runs=runs.history(), retention_days=runs.retention_days, token=token, error=error,
+            last_settings=read_json(runs.root, LAST_SETTINGS),
+            has_environment_password=bool(defaults["TEST_PASSWORD"]),
         ), status
 
     @app.get("/")
@@ -322,7 +354,7 @@ def create_app(
             "TEST_USERNAME": defaults["TEST_USERNAME"],
             "COMPANY_NAME": defaults["COMPANY_NAME"],
         }
-        return form(values, CATEGORIES)
+        return form(values, CATEGORIES, defaults=defaults)
 
     @app.post("/runs")
     def start():
@@ -332,6 +364,10 @@ def create_app(
             abort(403)
 
         environment = {key: request.form.get(key, "") for key in ENV_FIELDS}
+        screenshot_categories = (
+            set(request.form.getlist("screenshot_category"))
+            if "screenshot_preferences" in request.form else CATEGORIES.keys()
+        )
         username, company_name = split_login_account(environment["TEST_USERNAME"], environment["COMPANY_NAME"])
         values = {
             "BASE_URL": environment["BASE_URL"].strip(),
@@ -341,6 +377,7 @@ def create_app(
             "application_system": request.form.get("application_system", "").strip(),
             "change_password": request.form.get("change_password") == "1",
             "role": request.form.get("role", ""),
+            "screenshot_categories": screenshot_categories,
         }
         role = values["role"]
         if role and role not in ROLE_SCOPES:
@@ -348,6 +385,8 @@ def create_app(
         allowed = ROLE_SCOPES[role][1] if role else CATEGORIES
         requested = set(request.form.getlist("category"))
         selected = [key for key in CATEGORIES if key in requested and key in allowed]
+        no_screenshots = request.form.get("screenshot_mode") == "none"
+        no_screenshot_categories = tuple(key for key in selected if no_screenshots or key not in screenshot_categories)
         environment["BASE_URL"] = values["BASE_URL"]
         defaults = env_defaults()
         environment["BASE_URL"] = environment["BASE_URL"] or defaults["BASE_URL"].strip()
@@ -368,14 +407,30 @@ def create_app(
             environment["TEST_PASSWORD"] = environment["TEST_PASSWORD"] or defaults["TEST_PASSWORD"]
         if values["change_password"] and not environment["TEST_CHANGE_PASSWORD"].strip():
             return form(values, selected, "請填寫變更用密碼。", 400)
-        if not environment["TEST_USERNAME"].strip() or not environment["TEST_PASSWORD"]:
-            return form(values, selected, "請填寫測試帳號與密碼。使用預設站台、帳號與網域時，密碼可留白。", 400)
+        if not environment["TEST_USERNAME"].strip():
+            return form(values, selected, "請填寫測試帳號。", 400, defaults=defaults)
+        if not environment["TEST_PASSWORD"]:
+            message = (
+                "目前的站台來源、帳號或網域與環境預設不同，請填寫測試密碼。"
+                if defaults["TEST_PASSWORD"]
+                else "尚未讀到環境密碼。請填寫測試密碼，或設定 .env 的 TEST_PASSWORD。"
+            )
+            return form(values, selected, message, 400, defaults=defaults)
         if not selected:
             return form(values, selected, "請至少選取一個測試分類。", 400)
         if any("\0" in value for value in environment.values()):
             return form(values, selected, "測試參數包含無法使用的字元。", 400)
+        preset = {key: environment[key] for key in ("BASE_URL", "TEST_USERNAME", "COMPANY_NAME")}
+        preset.update(
+            role=role, change_password=values["change_password"], categories=selected,
+            screenshot_categories=[
+                key for key in CATEGORIES if key in screenshot_categories and key not in no_screenshot_categories
+            ],
+            recipient_account=environment[RECIPIENT_ACCOUNT_ENV],
+            application_system=environment[APPLICATION_SYSTEM_ENV],
+        )
         try:
-            run_id = runs.start(environment, selected)
+            run_id = runs.start(environment, selected, no_screenshot_categories=no_screenshot_categories, preset=preset)
         except OSError:
             return form(values, selected, "無法建立測試結果資料夾，請檢查 screenshots 的寫入權限。", 500)
         if run_id is None:

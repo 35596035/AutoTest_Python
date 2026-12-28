@@ -114,8 +114,15 @@ main:has(#history:target) #test,
   box-shadow: none;
   backdrop-filter: none;
 }
-.configuration > .notice, .start-actions { grid-column: 1 / -1; }
+.configuration > .notice, .last-settings, .start-actions { grid-column: 1 / -1; }
 .configuration > .notice { margin-bottom: 0; }
+.last-settings {
+  margin: 0;
+  border-color: var(--glass-edge);
+  border-radius: 1.55rem;
+  background: linear-gradient(115deg, var(--paper), var(--accent-soft));
+  box-shadow: var(--glass-shadow);
+}
 .connection-settings, .test-scope, .start-actions {
   min-width: 0;
   padding: 1.35rem 1.5rem;
@@ -159,9 +166,9 @@ main:has(#history:target) #test,
   border-radius: .95rem;
   background: var(--input-bg);
 }
-.scope-group:has(input:checked) { border-color: var(--selected-border); background: var(--accent-soft); }
+.scope-group:has(input[name="category"]:checked) { border-color: var(--selected-border); background: var(--accent-soft); }
 .scope-group.scope-filtered { display: none; }
-.scope-group-head { display: flex; align-items: center; gap: .38rem; padding-inline: .55rem; }
+.scope-group-head { flex-wrap: nowrap; gap: .65rem; padding-inline: .55rem; }
 .scope-group .choice, .scope-group .choice:has(input:checked) {
   flex: 1;
   border: 0;
@@ -194,7 +201,7 @@ main:has(#history:target) #test,
   background: var(--bar-bg);
   backdrop-filter: blur(20px);
 }
-.start-actions .primary { min-height: 2.85rem; padding-inline: 1.65rem; }
+.run-buttons button { min-height: 2.85rem; padding-inline: 1.35rem; }
 .scope-total { display: block; font-size: 1rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 
 .history:target { margin-block: 2rem; }

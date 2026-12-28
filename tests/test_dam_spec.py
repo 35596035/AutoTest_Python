@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 
 from dam_spec import Snapshot, expected_ids, intersection_sample, samples, verify_result
-from main import CaseSkipped, checked_response
+from main import CaseSkipped, chart_count_groups, checked_response
 
 
 class QueryResponseTests(unittest.TestCase):
@@ -74,6 +74,35 @@ class ReportResultTests(unittest.TestCase):
         self.assertEqual(intersection_sample(baseline, ["user"], "port", {"a", "b"}), ("user", "a", {"a", "c"}))
         with self.assertRaisesRegex(CaseSkipped, "測資不足"):
             intersection_sample(baseline, ["user"], "port", {"a"})
+
+
+class ChartCountTests(unittest.TestCase):
+    def setUp(self):
+        self.body = {"result": {
+            "chart": {"category": ["qa_reader", "qa_writer"], "series": [{"data": [2, 3]}]},
+            "table": {
+                "columns": [{"field": "db_user"}, {"field": "count"}],
+                "rows": [{"db_user": "qa_reader", "count": 2}, {"db_user": "qa_writer", "count": 3}],
+            },
+        }}
+
+    def test_matches_each_group_regardless_of_table_order(self):
+        self.body["result"]["table"]["rows"].reverse()
+        self.body["result"]["table"]["columns"].reverse()
+        self.assertEqual(chart_count_groups(self.body), ("db_user", "count", {"qa_reader": 2, "qa_writer": 3}))
+
+    def test_equal_total_does_not_hide_incorrect_group_counts(self):
+        self.body["result"]["chart"]["series"][0]["data"] = [3, 2]
+        with self.assertRaisesRegex(AssertionError, "分組筆數不符"):
+            chart_count_groups(self.body)
+
+    def test_empty_result_is_skipped_and_invalid_response_fails(self):
+        with self.assertRaisesRegex(CaseSkipped, "測資不足"):
+            chart_count_groups({"result": {"table": {"rows": []}, "chart": {"category": [], "series": []}}})
+        with self.assertRaisesRegex(CaseSkipped, "測資不足"):
+            chart_count_groups({"result": {"chart": {"category": [], "series": []}}})
+        with self.assertRaisesRegex(AssertionError, "缺少資料表格列"):
+            chart_count_groups({"result": {"chart": {"category": ["qa_reader"], "series": [{"data": [2]}]}}})
 
 
 if __name__ == "__main__":
