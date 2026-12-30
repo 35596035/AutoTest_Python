@@ -3,7 +3,7 @@ import json
 import os
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +16,19 @@ from load_env import Config, env_defaults, load_config
 
 
 class CommandLineTests(unittest.TestCase):
+    def test_report_range_is_validated_and_passed_to_the_runner(self):
+        start = "2026-12-29T10:00"
+        end = "2026-12-29T11:00"
+        with patch.object(main, "sync_playwright"), patch.object(main, "run", return_value=0) as run:
+            self.assertEqual(main.main(["--report-start", start, "--report-end", end]), 0)
+            self.assertEqual(run.call_args.kwargs["report_range"], (datetime(2026, 12, 29, 10), datetime(2026, 12, 29, 11)))
+        for invalid in ([], ["--report-end", "2026-12-29T09:00"], ["--report-end", "2026-02-30T10:00"]):
+            with self.subTest(invalid=invalid), patch.object(main, "sync_playwright") as playwright, redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    main.main(["--report-start", start, *invalid])
+                self.assertEqual(error.exception.code, 2)
+                playwright.assert_not_called()
+
     def test_browser_can_use_playwrights_bundled_chromium(self):
         playwright = MagicMock()
         config = Config(BASE_URL="https://dam.test/login", TEST_USERNAME="qa", TEST_PWD="fixture", TEST_CH_PWD="")
@@ -94,6 +107,32 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main.main(), 0)
         self.assertEqual(run.call_args.kwargs["recipient_account"], "qa@example.test")
+
+    def test_explicit_case_runs_without_its_category_flag_and_omits_unselected_cases(self):
+        chosen, unselected = MagicMock(return_value=None), MagicMock(return_value=None)
+        cases = (
+            main.Case("chosen", "已勾選", chosen, "--create-report"),
+            main.Case("unselected", "未勾選", unselected),
+        )
+        page = MagicMock()
+        with (
+            TemporaryDirectory() as output,
+            patch.dict(main.CATEGORIES, {"reports": ("報表", cases)}),
+            patch.object(main, "sync_playwright"),
+            patch.object(main, "run", return_value=0) as run,
+            patch.object(main, "expect"),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main.main(["--case", "reports/chosen", "--output", output]), 0)
+            _, categories, destination, _ = run.call_args.args
+            self.assertEqual(categories, ("reports",))
+            self.assertEqual(main.run_cases(
+                page, categories, destination, case_ids=run.call_args.kwargs["case_ids"],
+            ), 0)
+            report = json.loads((destination / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual([(case["id"], case["status"]) for case in report["results"]], [("reports/chosen", "PASS")])
+        chosen.assert_called_once_with(page)
+        unselected.assert_not_called()
 
     def test_executed_skip_keeps_reason_and_screenshot(self):
         reason = "測資不足，固定時段沒有 SQL 紀錄"
@@ -312,6 +351,76 @@ class WebFlowTests(unittest.TestCase):
                 command = popen.call_args.args[0]
                 self.assertEqual(tuple(command[i + 1] for i, arg in enumerate(command)
                                        if arg == "--no-screenshot-category"), expected)
+
+    def test_explicit_selection_saves_and_dispatches_only_cases_allowed_for_the_role(self):
+        allowed = web_app.ROLE_SCOPES["security-admin"][1]
+        security_cases = [
+            f"{key}/{case.id}" for key, (_, cases) in main.CATEGORIES.items() if key in allowed for case in cases
+        ]
+        self.assertEqual(len(security_cases), 36)
+        for expected in (["reports/create-report"], security_cases):
+            with self.subTest(count=len(expected)):
+                client = web_app.create_app(self.root).test_client()
+                client.get("/")
+                with client.session_transaction() as session:
+                    token = session["csrf"]
+                with patch.object(web_app, "Thread") as thread, patch.object(web_app.subprocess, "Popen") as popen:
+                    response = client.post("/runs", data={
+                        "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+                        "TEST_PASSWORD": "fixture-password", "role": "security-admin", "category": list(main.CATEGORIES),
+                        "case_preferences": "1", "case": [*expected, "system/audit-log", "reports/unknown", expected[0]],
+                    })
+                    self.assertEqual(response.status_code, 303)
+                    job = thread.call_args.kwargs
+                    job["target"](*job["args"])
+                command = popen.call_args.args[0]
+                self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == "--case"], expected)
+                preset = json.loads((self.root / web_app.LAST_SETTINGS).read_text(encoding="utf-8"))
+                self.assertEqual(preset["case_ids"], expected)
+
+    def test_explicit_empty_selection_does_not_fall_back_to_checked_categories(self):
+        client = web_app.create_app(self.root).test_client()
+        client.get("/")
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        with patch.object(web_app.TestRuns, "start") as start:
+            response = client.post("/runs", data={
+                "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa",
+                "TEST_PASSWORD": "fixture-password", "category": "home", "case_preferences": "1",
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("請至少選取一項測試案例。", response.get_data(as_text=True))
+        start.assert_not_called()
+
+    def test_report_range_is_dispatched_and_restored_only_for_the_report_spec_case(self):
+        client = web_app.create_app(self.root).test_client()
+        client.get("/")
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        form = {
+            "csrf": token, "BASE_URL": "https://dam.test/login", "TEST_USERNAME": "qa", "TEST_PASSWORD": "fixture-password",
+            "case_preferences": "1", "case": main.REPORT_SPEC_CASE_ID,
+            "report_start": "2026-12-29T10:00", "report_end": "2026-12-29T11:00",
+        }
+        with patch.object(web_app, "Thread") as worker, patch.object(web_app.subprocess, "Popen") as popen:
+            response = client.post("/runs", data={**form, "report_end": ""})
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("請同時填寫報表的開始時間與結束時間。", response.get_data(as_text=True))
+            worker.assert_not_called()
+
+            self.assertEqual(client.post("/runs", data=form).status_code, 303)
+            job = worker.call_args.kwargs
+            job["target"](*job["args"])
+            command = popen.call_args.args[0]
+            self.assertEqual(command[command.index("--report-start") + 1], form["report_start"])
+            self.assertEqual(command[command.index("--report-end") + 1], form["report_end"])
+            settings = json.loads((self.root / web_app.LAST_SETTINGS).read_text(encoding="utf-8"))
+            self.assertEqual((settings["report_start"], settings["report_end"]), (form["report_start"], form["report_end"]))
+
+            self.assertEqual(client.post("/runs", data={**form, "case": "reports/sql-preset"}).status_code, 303)
+            other_job = worker.call_args.kwargs
+            other_job["target"](*other_job["args"])
+            self.assertNotIn("--report-start", popen.call_args.args[0])
 
     def test_last_settings_survive_restart_without_passwords(self):
         client = web_app.create_app(self.root).test_client()

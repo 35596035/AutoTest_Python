@@ -21,6 +21,7 @@ RECIPIENT_ACCOUNT_ENV = "DAM_RECIPIENT_ACCOUNT"
 APPLICATION_SYSTEM_ENV = "DAM_APPLICATION_SYSTEM"
 recipient_account_for_run: ContextVar[str] = ContextVar("recipient_account_for_run", default="")
 application_system_for_run: ContextVar[str] = ContextVar("application_system_for_run", default="")
+report_range_for_run: ContextVar[tuple[datetime, datetime] | None] = ContextVar("report_range_for_run", default=None)
 STATUS_MESSAGES = {
     "create": re.compile(r"(?:創建|建立|新增|儲存|複製)[^\n。]{0,20}成功|成功(?:創建|建立|新增|儲存|複製)"),
     "update": re.compile(r"(?:更新|編輯|儲存)[^\n。]{0,20}成功|成功(?:更新|編輯|儲存)"),
@@ -160,7 +161,9 @@ def check_database_status_dashboard(page: Page) -> None:
 REPORT_NAME = "SQL執行報表(預設)"
 RELATIVE_TIME = re.compile(r"^過去\s*\d+\s*(?:小?時|天|分(?:鐘)?)$")
 DATE_FORMAT = "%Y/%m/%d %H:%M"
+REPORT_SPEC_CASE_ID = "reports/dam-report-filters"
 REPORT_FIELD_GROUPS = ("人", "事", "時", "地", "物")
+REPORT_PAGE_SIZE = "1000"
 THIRTY_MINUTE_PERIOD = "過去 30分"
 CHART_X_FIELD = "資料庫使用者"
 CHART_Y_FIELD = "次數"
@@ -172,6 +175,21 @@ def open_report_list(page: Page) -> None:
 
 def report_grid(page: Page) -> Locator:
     return content(page).get_by_role("region", name="Data Table").get_by_role("grid")
+
+
+def select_report_page_size(page: Page) -> None:
+    pagination = content(page).locator(".MuiTablePagination-root")
+    size = pagination.get_by_role("combobox")
+    expect(size, "報表查詢應顯示「每頁顯示數量」").to_be_visible(timeout=20_000)
+    if size.inner_text().strip() == REPORT_PAGE_SIZE:
+        return
+
+    size.click()
+    option = page.get_by_role("listbox").get_by_role("option", name=REPORT_PAGE_SIZE, exact=True)
+    expect(option, f"報表每頁顯示數量應提供 {REPORT_PAGE_SIZE} 筆選項").to_be_visible()
+    option.click()
+    expect(size).to_have_text(REPORT_PAGE_SIZE)
+    expect(report_grid(page).get_by_role("progressbar")).to_have_count(0, timeout=20_000)
 
 
 def icon_button(page: Page, icon: str) -> Locator:
@@ -189,6 +207,7 @@ def open_sql_report(page: Page) -> Locator:
     time_column = report_grid(page).get_by_role("columnheader", name="SQL 執行時間", exact=True)
     expect(time_column).to_be_visible(timeout=20_000)
     expect(button(content(page), RELATIVE_TIME)).to_be_enabled(timeout=20_000)
+    select_report_page_size(page)
     return time_column
 
 
@@ -262,6 +281,7 @@ def refresh_query(page: Page, endpoint: str, label: str) -> object:
 
 
 def refresh_report(page: Page, result: Locator) -> object:
+    select_report_page_size(page)
     body = refresh_query(page, "/api/search", "報表")
     expect(result).to_be_visible(timeout=20_000)
     return body
@@ -288,8 +308,24 @@ def check_report_range(page: Page) -> None:
     refresh_report(page, time_column)
 
 
+def parse_report_range(start: str, end: str) -> tuple[datetime, datetime] | None:
+    if not start and not end:
+        return None
+    if not start or not end:
+        raise ValueError("請同時填寫報表的開始時間與結束時間。")
+    try:
+        start_time, end_time = (
+            datetime.strptime(value.replace("T", " "), "%Y-%m-%d %H:%M") for value in (start, end)
+        )
+    except ValueError as error:
+        raise ValueError("報表時間格式須為 YYYY-MM-DD HH:MM，精確到分鐘。") from error
+    if start_time >= end_time:
+        raise ValueError("報表結束時間必須晚於開始時間。")
+    return start_time, end_time
+
+
 def select_report_range(
-    page: Page, duration: timedelta, *, end: str | None = None,
+    page: Page, duration: timedelta, *, end: str | None = None, absolute_end: bool = False,
 ) -> tuple[str, str]:
     time_button = re.compile(rf"(?:{RELATIVE_TIME.pattern})|^\d{{4}}\/\d{{2}}\/\d{{2}} .* - .*")
     button(content(page), time_button).click()
@@ -306,6 +342,18 @@ def select_report_range(
     field.fill(start)
     field.press("Tab")
     expect(button(page, start)).to_be_visible()
+    if absolute_end:
+        end_control = page.locator('button[value="to"]:visible')
+        expect(end_control).to_be_visible()
+        if end_control.inner_text().strip() != end:
+            end_control.click()
+            absolute = button(page, "絕對時間")
+            expect(field.or_(absolute).first).to_be_visible()
+            if absolute.is_visible():
+                absolute.click()
+            field.fill(end)
+            field.press("Tab")
+        expect(end_control).to_have_text(end)
     button(page, "套用").click()
     expect(button(content(page), f"{start} - {end}")).to_be_visible()
     return start, end
@@ -353,6 +401,7 @@ def verify_saved_report(page: Page, title: str, fields: dict[str, str]) -> None:
     area = content(page)
     area.get_by_role("searchbox", name="搜尋", exact=True).fill(title)
     open_detail(page, area.get_by_role("link", name=title, exact=True), title)
+    select_report_page_size(page)
     expect(button(area, THIRTY_MINUTE_PERIOD)).to_be_visible()
     selected = report_field_list(area, "選擇欄位")
     if not selected.is_visible():
@@ -369,6 +418,7 @@ def check_report_creation(page: Page) -> dict[str, object]:
     expect(area.get_by_text("報表 —未命名", exact=True)).to_be_visible()
     fields = select_random_report_fields(page)
 
+    select_report_page_size(page)
     select_thirty_minutes(page)
     refresh_report(page, report_grid(page))
 
@@ -641,34 +691,81 @@ def show_classification_result(page: Page, title: str, list_route: str) -> None:
 
 def choose_dataset_field(page: Page, area: Locator, name: str) -> None:
     field = area.locator(DATASET_FIELD_SELECTOR)
-    if field.inner_text() != name:
+    expect(field).to_be_visible()
+    if field.inner_text().strip() != name:
         field.click()
-        page.get_by_role("option", name=name, exact=True).click()
-    confirm = button(page.get_by_role("dialog", name="切換欄位", exact=True), "確認")
+        option = page.get_by_role("option", name=name, exact=True)
+        options = page.get_by_role("listbox").filter(has=option)
+        options.get_by_role("option", name=name, exact=True).click()
+        expect(options).to_be_hidden()
+    confirmation = page.get_by_role("dialog", name="切換欄位", exact=True)
+    confirm = button(confirmation, "確認")
     selected = field.filter(has_text=re.compile(rf"^{re.escape(name)}$"))
     expect(confirm.or_(selected).first).to_be_visible()
     if confirm.is_visible():
         confirm.click()
+        expect(confirmation).to_be_hidden()
     expect(field).to_have_text(name)
 
 
-def add_dataset_value(page: Page, area: Locator, value: str) -> None:
-    button(area, "新增自訂資料").click()
-    custom = page.get_by_role("textbox", name=re.compile(r"^輸入(?:字串|數字|整數|值)$")).or_(
-        page.get_by_role("spinbutton", name=re.compile(r"輸入")),
-    )
+def select_available_dataset_value(page: Page, area: Locator, value: str, *, field_name: str) -> None:
+    expect(area.get_by_text(re.compile(r"^可選資料\s*\(\d+\)$"))).to_be_visible()
+    option = button(area, value)
+    if not option.first.is_visible():
+        search = area.get_by_role("textbox", name="搜尋", exact=True).or_(
+            area.get_by_role("searchbox", name="搜尋", exact=True),
+        )
+        if search.is_visible() and search.is_enabled():
+            search.fill(value)
+        try:
+            expect(option.first).to_be_visible(timeout=10_000)
+        except AssertionError as error:
+            raise CaseSkipped(f"「{field_name}」的可選資料沒有符合基準值「{value}」的項目") from error
+    expect(option).to_have_count(1)
+    option.click()
+
+    selected = area.get_by_text(re.compile(r"^已選資料\s*\(1\)$"))
+    move_icon = page.get_by_test_id(re.compile(r"^(?:KeyboardDoubleArrowRight|KeyboardArrowRight|ChevronRight)Icon$"))
+    move = area.get_by_role("button", name=re.compile(r"^(?:加入已選資料|移至已選資料|移到右側|Move selected right|>>|≫)$", re.I)).or_(
+        area.get_by_role("button").filter(has=move_icon),
+    ).and_(area.locator('button:enabled:not([aria-disabled="true"])'))
+    expect(selected.or_(move).first).to_be_visible()
+    if not selected.is_visible():
+        move.click()
+    expect(selected).to_be_visible()
+    expect(area.get_by_text(value, exact=True).last).to_be_visible()
+
+
+def add_dataset_value(page: Page, area: Locator, value: str, *, field_name: str, group: str = "") -> None:
+    expect(area.locator(DATASET_FIELD_SELECTOR), "新增資料前應先選定資料集欄位").to_have_text(field_name)
+    expect(area.get_by_text(re.compile(r"^已選資料\s*\(\d+\)$"))).to_be_visible()
+    if group == "時" or field_name == "SQL 執行狀態":
+        select_available_dataset_value(page, area, value, field_name=field_name)
+        return
+
+    add = button(area, "新增自訂資料")
+    expect(add, f"欄位「{field_name}」選定後應提供可點選的新增自訂資料按鈕").to_be_enabled(timeout=10_000)
+    add.click()
+
+    popovers = page.locator(".MuiPopover-root:visible")
+    popup_input = popovers.get_by_role("textbox").or_(popovers.get_by_role("spinbutton"))
+    text_input = re.compile(r"^輸入\s*(?:字串|數字|整數|值|IP(?:\s*位址)?)$", re.I)
+    named_input = page.get_by_role("textbox", name=text_input).or_(page.get_by_role("spinbutton", name=re.compile(r"輸入")))
+    custom = popup_input.or_(named_input)
+    expect(custom, f"欄位「{field_name}」應開啟可輸入自訂資料的欄位").to_be_editable()
     custom.fill(value)
     custom.press("Enter")
-    if custom.is_visible():
+    if custom.is_visible() or popovers.count():
         page.keyboard.press("Escape")
     expect(custom).to_be_hidden()
+    expect(popovers).to_have_count(0)
     expect(area.get_by_text(value, exact=True).last).to_be_visible()
 
 
 def check_dataset_creation(page: Page) -> dict[str, object]:
     area = open_new_classification(page, "資料集", "/value-set/create")
     choose_dataset_field(page, area, CLASSIFICATION_FIELD)
-    add_dataset_value(page, area, DATASET_CUSTOM_VALUE)
+    add_dataset_value(page, area, DATASET_CUSTOM_VALUE, field_name=CLASSIFICATION_FIELD)
     field = area.locator(DATASET_FIELD_SELECTOR)
 
     title = f"自動化測試資料集-{datetime.now():%Y%m%d-%H%M%S-%f}"
@@ -1204,6 +1301,8 @@ def run_cases(
     recipient_account: str = "",
     application_system: str = "",
     no_screenshot_categories: tuple[str, ...] = (),
+    case_ids: frozenset[str] | None = None,
+    report_range: tuple[datetime, datetime] | None = None,
 ) -> int:
     start_url = page.url
     enabled = {
@@ -1220,7 +1319,7 @@ def run_cases(
         result = {"category": category, "id": f"{key}/{case.id}", "name": case.name}
         if not screenshot_enabled:
             result["screenshot_enabled"] = False
-        case_enabled = case.required_option is None or enabled[case.required_option]
+        case_enabled = case_ids is not None or case.required_option is None or enabled[case.required_option]
         page_errors: list[str] = []
         status_screenshots: dict[str, str] = {}
         result_screenshots: dict[str, str] = {}
@@ -1254,6 +1353,7 @@ def run_cases(
         screenshot_token = operation_screenshot_recorder.set(record_operation if screenshot_enabled else None)
         recipient_token = recipient_account_for_run.set(recipient_account)
         system_token = application_system_for_run.set(application_system)
+        report_range_token = report_range_for_run.set(report_range)
         try:
             if not case_enabled:
                 raise CaseSkipped(f"使用 {case.required_option} 執行此案例")
@@ -1275,6 +1375,7 @@ def run_cases(
             if data:
                 result["data"] = data
         finally:
+            report_range_for_run.reset(report_range_token)
             application_system_for_run.reset(system_token)
             recipient_account_for_run.reset(recipient_token)
             operation_screenshot_recorder.reset(screenshot_token)
@@ -1309,6 +1410,8 @@ def run_cases(
         category, cases = CATEGORIES[key]
         print(f"\n【{category}】", flush=True)
         for case in cases:
+            if case_ids is not None and f"{key}/{case.id}" not in case_ids:
+                continue
             result = run_attempt(key, category, case)
             if result["status"] == "FAIL" and not page.is_closed():
                 print(f"  [重試] {case.name}", flush=True)
@@ -1361,6 +1464,8 @@ def run(
     recipient_account: str = "",
     application_system: str = "",
     no_screenshot_categories: tuple[str, ...] = (),
+    case_ids: frozenset[str] | None = None,
+    report_range: tuple[datetime, datetime] | None = None,
 ) -> int:
     from load_env import load_config
 
@@ -1394,6 +1499,8 @@ def run(
                 recipient_account=recipient_account,
                 application_system=application_system,
                 no_screenshot_categories=no_screenshot_categories,
+                case_ids=case_ids,
+                report_range=report_range,
             )
         finally:
             context.close()
@@ -1405,6 +1512,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DAM+ 網頁功能點擊測試")
     parser.add_argument("--list", action="store_true", help="列出功能分類與測試案例")
     parser.add_argument("--category", action="append", choices=CATEGORIES, help="指定分類，可重複使用。省略時執行完整測試")
+    parser.add_argument("--case", action="append", metavar="分類/案例", help="只執行指定案例，可重複使用。以 --list 查詢案例代號")
     parser.add_argument(
         "--no-screenshot-category", action="append", choices=CATEGORIES, default=[],
         help="指定不截圖的分類，可重複使用",
@@ -1414,6 +1522,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--create-classification", action="store_true", help="指定資料分類時，一併執行新增資料集與條件集")
     parser.add_argument("--crud", action="store_true", help="指定分類時，一併驗證臨時測試資料的新增、編輯與刪除")
     parser.add_argument("--dam-spec", action="store_true", help="執行 DAM 規格書的報表、資料集及排程案例")
+    parser.add_argument("--report-start", default="", metavar="YYYY-MM-DDTHH:MM", help="報表規格案例的絕對開始時間")
+    parser.add_argument("--report-end", default="", metavar="YYYY-MM-DDTHH:MM", help="報表規格案例的絕對結束時間")
     parser.add_argument(
         "--recipient-account", default=os.environ.get(RECIPIENT_ACCOUNT_ENV, ""),
         help="指定排程與告警發送設定中的測試接收者帳號或 Email",
@@ -1427,16 +1537,31 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.login_timeout <= 0:
         parser.error("--login-timeout 必須大於 0")
+    try:
+        report_range = parse_report_range(args.report_start.strip(), args.report_end.strip())
+    except ValueError as error:
+        parser.error(str(error))
 
     full_suite = args.category is None
     categories = tuple(key for key in CATEGORIES if full_suite or key in args.category)
+    case_ids = frozenset(args.case) if args.case is not None else None
+    if case_ids is not None:
+        available = {f"{key}/{case.id}" for key in categories for case in CATEGORIES[key][1]}
+        invalid = case_ids - available
+        if invalid:
+            parser.error(f"案例代號不存在或未包含在所選分類中：{'、'.join(sorted(invalid))}")
+        selected_categories = {case_id.split("/", 1)[0] for case_id in case_ids}
+        categories = tuple(key for key in categories if key in selected_categories)
     if args.list:
         for key in categories:
             name, cases = CATEGORIES[key]
             print(f"【{name}】 {key}")
             for case in cases:
-                option = f"（{case.required_option}）" if case.required_option and not full_suite else ""
-                print(f"  {case.name}{option}")
+                case_id = f"{key}/{case.id}"
+                if case_ids is not None and case_id not in case_ids:
+                    continue
+                option = f"（{case.required_option}）" if case.required_option and not full_suite and case_ids is None else ""
+                print(f"  {case.name}{option} [{case_id}]")
         return 0
 
     from load_env import app_directory
@@ -1454,6 +1579,8 @@ def main(argv: list[str] | None = None) -> int:
                 recipient_account=args.recipient_account.strip(),
                 application_system=args.application_system.strip(),
                 no_screenshot_categories=tuple(args.no_screenshot_category),
+                case_ids=case_ids,
+                report_range=report_range,
             )
     except (AssertionError, Error, KeyError, OSError) as error:
         print(f"測試執行中止。{str(error).strip().splitlines()[0]}")

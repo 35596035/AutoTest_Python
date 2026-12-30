@@ -15,7 +15,10 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
 
 from load_env import ENV_FIELDS, app_directory, env_defaults, split_login_account
-from main import APPLICATION_SYSTEM_ENV, CATEGORIES, LOGIN_DOMAIN_ERROR, RECIPIENT_ACCOUNT_ENV
+from main import (
+    APPLICATION_SYSTEM_ENV, CATEGORIES, LOGIN_DOMAIN_ERROR, RECIPIENT_ACCOUNT_ENV,
+    REPORT_SPEC_CASE_ID, parse_report_range,
+)
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -119,6 +122,8 @@ class TestRuns:
     def start(
         self, environment: dict[str, str], categories: list[str], *,
         no_screenshot_categories: tuple[str, ...] = (), preset: dict | None = None,
+        case_ids: tuple[str, ...] | None = None,
+        report_range: tuple[datetime, datetime] | None = None,
     ) -> str | None:
         with self.lock:
             if self.active_id is not None:
@@ -128,8 +133,12 @@ class TestRuns:
             directory = self.root / run_id
             directory.mkdir(parents=True, exist_ok=False)
             metadata = {"started_at": now.isoformat(timespec="seconds"), "categories": categories}
+            if case_ids is not None:
+                metadata["case_ids"] = case_ids
             if no_screenshot_categories:
                 metadata["no_screenshot_categories"] = no_screenshot_categories
+            if report_range:
+                metadata["report_range"] = [value.isoformat(timespec="minutes") for value in report_range]
             self.write_marker(directory, metadata)
             self.active_id = run_id
             self.phase = "starting"
@@ -159,12 +168,19 @@ class TestRuns:
             command.extend(("--category", category))
         for category in metadata.get("no_screenshot_categories", ()):
             command.extend(("--no-screenshot-category", category))
-        command.extend(dict.fromkeys(
-            case.required_option
-            for category in metadata["categories"]
-            for case in CATEGORIES[category][1]
-            if case.required_option
-        ))
+        if "report_range" in metadata:
+            report_start, report_end = metadata["report_range"]
+            command.extend(("--report-start", report_start, "--report-end", report_end))
+        if "case_ids" in metadata:
+            for case_id in metadata["case_ids"]:
+                command.extend(("--case", case_id))
+        else:
+            command.extend(dict.fromkeys(
+                case.required_option
+                for category in metadata["categories"]
+                for case in CATEGORIES[category][1]
+                if case.required_option
+            ))
         try:
             with subprocess.Popen(
                 command, cwd=app_directory(), env={**os.environ, **environment, "PYTHONIOENCODING": "utf-8"},
@@ -342,6 +358,7 @@ def create_app(
             defaults = env_defaults()
         return render_template(
             "index.html", fields=FIELD_LABELS, values=values, selected=selected, role_scopes=ROLE_SCOPES,
+            report_spec_case_id=REPORT_SPEC_CASE_ID,
             runs=runs.history(), retention_days=runs.retention_days, token=token, error=error,
             last_settings=read_json(runs.root, LAST_SETTINGS),
             has_environment_password=bool(defaults["TEST_PASSWORD"]),
@@ -377,6 +394,8 @@ def create_app(
             "COMPANY_NAME": company_name,
             "recipient_account": request.form.get("recipient_account", "").strip(),
             "application_system": request.form.get("application_system", "").strip(),
+            "report_start": request.form.get("report_start", "").strip(),
+            "report_end": request.form.get("report_end", "").strip(),
             "change_password": request.form.get("change_password") == "1",
             "role": request.form.get("role", ""),
             "screenshot_categories": screenshot_categories,
@@ -385,8 +404,25 @@ def create_app(
         if role and role not in ROLE_SCOPES:
             return form(values, [], "請選擇有效的測試角色。", 400)
         allowed = ROLE_SCOPES[role][1] if role else CATEGORIES
-        requested = set(request.form.getlist("category"))
+        case_ids = None
+        if "case_preferences" in request.form:
+            requested_cases = set(request.form.getlist("case"))
+            case_ids = tuple(
+                f"{key}/{case.id}"
+                for key, (_, cases) in CATEGORIES.items() if key in allowed
+                for case in cases if f"{key}/{case.id}" in requested_cases
+            )
+            values["case_ids"] = case_ids
+            requested = {case_id.split("/", 1)[0] for case_id in case_ids}
+        else:
+            requested = set(request.form.getlist("category"))
         selected = [key for key in CATEGORIES if key in requested and key in allowed]
+        report_range = None
+        if "reports" in selected and (case_ids is None or REPORT_SPEC_CASE_ID in case_ids):
+            try:
+                report_range = parse_report_range(values["report_start"], values["report_end"])
+            except ValueError as error:
+                return form(values, selected, str(error), 400)
         no_screenshots = request.form.get("screenshot_mode") == "none"
         no_screenshot_categories = tuple(key for key in selected if no_screenshots or key not in screenshot_categories)
         environment["BASE_URL"] = values["BASE_URL"]
@@ -419,7 +455,8 @@ def create_app(
             )
             return form(values, selected, message, 400, defaults=defaults)
         if not selected:
-            return form(values, selected, "請至少選取一個測試分類。", 400)
+            message = "請至少選取一項測試案例。" if case_ids is not None else "請至少選取一個測試分類。"
+            return form(values, selected, message, 400)
         if any("\0" in value for value in environment.values()):
             return form(values, selected, "測試參數包含無法使用的字元。", 400)
         preset = {key: environment[key] for key in ("BASE_URL", "TEST_USERNAME", "COMPANY_NAME")}
@@ -431,8 +468,17 @@ def create_app(
             recipient_account=environment[RECIPIENT_ACCOUNT_ENV],
             application_system=environment[APPLICATION_SYSTEM_ENV],
         )
+        if case_ids is not None:
+            preset["case_ids"] = case_ids
+        if report_range:
+            preset["report_start"], preset["report_end"] = (
+                value.isoformat(timespec="minutes") for value in report_range
+            )
         try:
-            run_id = runs.start(environment, selected, no_screenshot_categories=no_screenshot_categories, preset=preset)
+            run_id = runs.start(
+                environment, selected, no_screenshot_categories=no_screenshot_categories, preset=preset, case_ids=case_ids,
+                report_range=report_range,
+            )
         except OSError:
             return form(values, selected, "無法建立測試結果資料夾，請檢查 screenshots 的寫入權限。", 500)
         if run_id is None:

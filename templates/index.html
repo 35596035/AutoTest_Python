@@ -3,14 +3,17 @@
 {% block main %}
   <div class="page-heading" id="test">
     <h1><span class="mobile-only">執行網頁測試</span><span class="desktop-only">建立測試任務</span></h1>
-    <p>輸入測試站台的參數並選擇案例分類。啟動後，請在 Chrome 視窗手動完成登入。</p>
+    <p>輸入測試站台的參數並選擇測試案例。啟動後，請在 Chrome 視窗手動完成登入。</p>
   </div>
   <div class="dashboard">
     <form class="panel configuration" id="test-configuration" action="{{ url_for('start') }}" method="post">
       <input type="hidden" name="csrf" value="{{ token }}">
       <input type="hidden" name="recipient_account" id="recipient-account" value="{{ values.get('recipient_account', '') }}">
       <input type="hidden" name="application_system" id="application-system" value="{{ values.get('application_system', '') }}">
+      <input type="hidden" name="report_start" value="{{ values.get('report_start', '') }}">
+      <input type="hidden" name="report_end" value="{{ values.get('report_end', '') }}">
       <input type="hidden" name="screenshot_preferences" value="1">
+      <input type="hidden" name="case_preferences" value="1" disabled>
       {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
       <section class="last-settings" aria-labelledby="last-settings-title">
         <div>
@@ -74,6 +77,7 @@
         <legend><span class="mobile-only">測試分類</span><span class="desktop-only">測試範圍</span></legend>
         {% set selected_role = values.get('role', '') %}
         {% set role_scope = role_scopes.get(selected_role) %}
+        {% set selected_cases = values.get('case_ids') %}
         <label class="scope-role" for="scope-role">
           <span>測試角色</span>
           <select id="scope-role" name="role">
@@ -84,16 +88,16 @@
             {% endfor %}
           </select>
         </label>
-        <div class="scope-toolbar desktop-only">
+        <div class="scope-toolbar">
           <input type="search" id="scope-search" placeholder="搜尋分類或測試案例" aria-label="搜尋分類或測試案例">
-          <button class="secondary" type="button" id="scope-select-all">全選分類</button>
+          <button class="secondary" type="button" id="scope-select-all">全選案例</button>
           <button class="secondary" type="button" id="scope-clear">清除</button>
         </div>
         <div class="choices">
           {% for key, (name, cases) in categories.items() %}
             {% set excluded = role_scope and key not in role_scope[1] %}
             <div class="scope-group" data-scope-group {% if excluded %}hidden{% endif %}>
-              <div class="scope-group-head{% if key == 'alerts' %} choice-with-settings{% endif %}">
+              <div class="scope-group-head{% if key in ('alerts', 'reports') %} choice-with-settings{% endif %}">
                 <label class="choice">
                   <input type="checkbox" name="category" value="{{ key }}"
                     {% if key in selected %}checked{% endif %} {% if excluded %}disabled{% endif %}>
@@ -102,27 +106,41 @@
                 {% if key == 'alerts' %}
                   <button class="secondary" type="button" id="recipient-settings" aria-haspopup="dialog"
                     aria-controls="recipient-dialog" aria-label="排程與告警設定">設定</button>
+                {% elif key == 'reports' %}
+                  <button class="secondary" type="button" id="report-settings" aria-haspopup="dialog"
+                    aria-controls="report-dialog" aria-label="報表查詢設定">設定</button>
                 {% endif %}
                 <label class="capture-choice">
                   <input type="checkbox" name="screenshot_category" value="{{ key }}" aria-label="{{ name }}截圖"
                     {% if key in values.get('screenshot_categories', categories) %}checked{% endif %}>
                   <span>截圖</span>
                 </label>
-                <button class="secondary desktop-only scope-expand" type="button" data-scope-expand
+                <button class="secondary scope-expand" type="button" data-scope-expand
                   aria-label="{{ name }}的 {{ cases|length }} 項案例" aria-expanded="false"
-                  aria-controls="scope-cases-{{ key }}">{{ cases|length }} 項<span aria-hidden="true"> ▾</span></button>
+                  aria-controls="scope-cases-{{ key }}"><span data-group-count>{{ cases|length }} 項</span><span aria-hidden="true">▾</span></button>
               </div>
-              <ul class="desktop-only scope-cases" id="scope-cases-{{ key }}" hidden>
-                {% for case in cases %}<li>{{ case.name }}</li>{% endfor %}
+              <ul class="scope-cases" id="scope-cases-{{ key }}" hidden>
+                {% for case in cases %}
+                  {% set case_id = key ~ '/' ~ case.id %}
+                  <li>
+                    <label class="scope-case">
+                      <input type="checkbox" name="case" value="{{ case_id }}"
+                        {% if (selected_cases is none and key in selected) or (selected_cases is not none and case_id in selected_cases) %}checked{% endif %}
+                        {% if case_id == report_spec_case_id %}data-report-spec{% endif %}
+                        {% if excluded %}disabled{% endif %}>
+                      <span>{{ case.name }}</span>
+                    </label>
+                  </li>
+                {% endfor %}
               </ul>
             </div>
           {% endfor %}
         </div>
-        <p class="desktop-only empty" id="scope-empty" role="status" hidden>找不到符合的測試分類或案例。</p>
-        <p class="help">所選分類會執行對應的新增、編輯、刪除與 DAM 規格測試。「開始測試」依各分類的截圖勾選執行。</p>
+        <p class="empty" id="scope-empty" role="status" hidden>找不到符合的測試分類或案例。</p>
+        <p class="help">勾選分類可選取整組案例，展開後可逐項勾選。「全選案例」會選取目前角色可執行的所有案例。</p>
       </fieldset>
       <div class="form-actions start-actions">
-        <output class="desktop-only scope-total" id="scope-total" aria-live="polite"></output>
+        <output class="scope-total" id="scope-total" aria-live="polite"></output>
         <div class="run-buttons">
           <button class="primary" id="start-test" type="submit" name="screenshot_mode" value="configured"
             {% if values.get('change_password') %}disabled{% endif %}>開始測試</button>
@@ -130,6 +148,25 @@
             {% if values.get('change_password') %}disabled{% endif %}>無截圖測試</button>
         </div>
       </div>
+      <dialog class="settings-dialog" id="report-dialog" aria-labelledby="report-dialog-title">
+        <h2 id="report-dialog-title">報表查詢設定</h2>
+        <div class="report-range-fields" role="group" aria-label="報表規格測試時段">
+          <label class="field" for="report-start">
+            <span>開始時間</span>
+            <input type="datetime-local" id="report-start" step="60" aria-describedby="report-range-help report-range-error" disabled>
+          </label>
+          <label class="field" for="report-end">
+            <span>結束時間</span>
+            <input type="datetime-local" id="report-end" step="60" aria-describedby="report-range-help report-range-error" disabled>
+          </label>
+        </div>
+        <p class="help" id="report-range-help">此時段適用於「複製報表、套用條件與核對查詢結果」。請依 DAM 查詢畫面的時區填寫。兩欄皆留白時，使用自動取樣時段。</p>
+        <p class="notice error" id="report-range-error" role="status" hidden></p>
+        <div class="form-actions">
+          <button class="secondary" type="button" data-close-dialog>取消</button>
+          <button class="primary" type="button" id="save-report-settings">套用設定</button>
+        </div>
+      </dialog>
       <dialog class="settings-dialog" id="recipient-dialog" aria-labelledby="recipient-dialog-title">
         <h2 id="recipient-dialog-title">排程與告警設定</h2>
         <label class="field" for="recipient-entry">

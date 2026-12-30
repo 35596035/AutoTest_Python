@@ -18,6 +18,7 @@ REPORT_LIST = "/report-list"
 DATASET_LIST = "/value-set/list"
 FILTER_SET_LIST = "/filter-set/list"
 PORT = "資料庫客戶端 PORT"
+REPORT_ROW_LIMIT = 1000 #TAG: 報表查詢超過該筆數則會終止測試
 EMPTY = re.compile(r"^(?:No rows|No results found)\.?$")
 OPERATORS = {
     "IS": re.compile(r"^(?:IS|等於|=)$"),
@@ -191,14 +192,20 @@ class Snapshot:
     records: dict[str, dict[str, str]]
 
 
-def read_report(page: Page, *, collect_values: bool = False) -> Snapshot:
+class ReportRowLimitExceeded(ui.CaseSkipped):
+    def __init__(self, total: int, max_rows: int):
+        self.total = total
+        super().__init__(f"同一時段有 {total} 筆，超過可逐筆核對的 {max_rows} 筆上限")
+
+
+def read_report(page: Page, *, collect_values: bool = False, max_rows: int = REPORT_ROW_LIMIT) -> Snapshot:
     grid = ui.report_grid(page)
     body = ui.refresh_report(page, grid)
     assert isinstance(body, dict) and type(body.get("count")) is int, "報表查詢回應缺少 count"
     total = body["count"]
     assert total >= 0, "報表查詢回傳負數筆數"
-    if total > 500:
-        raise ui.CaseSkipped(f"同一時段有 {total} 筆，超過可逐筆核對的 500 筆上限")
+    if total > max_rows:
+        raise ReportRowLimitExceeded(total, max_rows)
     area = ui.content(page)
     pagination = area.locator(".MuiTablePagination-displayedRows")
     number = rf"(?:{total}|{total:,})"
@@ -474,7 +481,7 @@ def create_dataset(
     name = area.get_by_role("textbox", name="資料集名稱", exact=True)
     name.fill(title)
     if value is not None:
-        ui.add_dataset_value(page, area, value)
+        ui.add_dataset_value(page, area, value, field_name=field, group=group)
         expect(area.get_by_text(re.compile(r"^已選資料\s*\(1\)"))).to_be_visible()
     save = ui.button(area, "儲存")
     expect(save).to_be_enabled()
@@ -562,7 +569,7 @@ def dataset_switch(page: Page, catalog: dict[str, list[str]], stamp: str) -> dic
     target = next(field for field in fields if field != ui.CLASSIFICATION_FIELD)
     area = edit_dataset(page, "人", ui.CLASSIFICATION_FIELD)
     value = f"QA_{stamp}"
-    ui.add_dataset_value(page, area, value)
+    ui.add_dataset_value(page, area, value, field_name=ui.CLASSIFICATION_FIELD)
     expect(area.get_by_text(re.compile(r"^已選資料\s*\(1\)"))).to_be_visible()
     ui.choose_dataset_field(page, area, target)
     expect(area.get_by_text(re.compile(r"^已選資料\s*\(0\)"))).to_be_visible()
@@ -597,14 +604,53 @@ def save_report(page: Page, *, capture: bool = False) -> None:
     )
 
 
-def fixed_baseline(page: Page, fixture: Fixture) -> tuple[Snapshot, str, str]:
-    start, end = ui.select_report_range(page, timedelta(minutes=15))
-    baseline = read_report(page, collect_values=True)
-    if not baseline.total:
-        start, end = ui.select_report_range(page, timedelta(days=1), end=end)
-        baseline = read_report(page, collect_values=True)
-    if not baseline.total:
-        raise ui.CaseSkipped(f"測資不足，{start} 至 {end} 的 SQL 執行報表沒有紀錄")
+def fixed_baseline(
+    page: Page, fixture: Fixture, attempts: list[dict],
+    *, requested_range: tuple[datetime, datetime] | None = None,
+) -> tuple[Snapshot, str, str]:
+    ui.select_report_page_size(page)
+    minutes = 15
+    end = None
+    if requested_range:
+        requested_start, requested_end = requested_range
+        minutes = (requested_end - requested_start) // timedelta(minutes=1)
+        end = requested_end.strftime(ui.DATE_FORMAT)
+    empty_minutes = 0
+    oversized = None
+    while True:
+        start, end = ui.select_report_range(
+            page, timedelta(minutes=minutes), end=end, absolute_end=requested_range is not None,
+        )
+        attempt = {"start": start, "end": end, "minutes": minutes}
+        try:
+            baseline = read_report(page, collect_values=True, max_rows=REPORT_ROW_LIMIT - 1)
+        except ReportRowLimitExceeded as error:
+            attempt["count"] = error.total
+            oversized = attempt
+        else:
+            attempt["count"] = baseline.total
+        attempts.append(attempt)
+        print(f"    報表基準時段 {start} 至 {end}（{minutes} 分鐘）：{attempt['count']} 筆", flush=True)
+        if 0 < attempt["count"] < REPORT_ROW_LIMIT:
+            break
+
+        if not attempt["count"]:
+            empty_minutes = minutes
+        if oversized is None:
+            if requested_range is None and minutes == 15:
+                minutes = 24 * 60
+                continue
+            raise ui.CaseSkipped(f"測資不足，{start} 至 {end} 的 SQL 執行報表沒有紀錄")
+
+        # 查詢結束時間固定，以分鐘為單位在無資料與超量的時段之間縮小範圍。
+        oversized_minutes = oversized["minutes"]
+        if oversized_minutes - empty_minutes <= 1:
+            raise ui.CaseSkipped(
+                f"固定結束時間 {end}，無法以分鐘為單位取得 1 至 {REPORT_ROW_LIMIT - 1} 筆基準資料。"
+                f"最短的超量時段為 {oversized_minutes} 分鐘，共 {oversized['count']} 筆。",
+            )
+        minutes = (empty_minutes + oversized_minutes) // 2
+
     save_report(page)
     fixture.open(page)
     expect(ui.button(ui.content(page), f"{start} - {end}")).to_be_visible()
@@ -631,12 +677,12 @@ def check_filter_set_contents(page: Page, fixture: Fixture, dataset: Fixture) ->
     expect(root.get_by_role("combobox").last).to_have_value(dataset.title)
 
 
-def update_referenced_value(page: Page, dataset: Fixture, value: str) -> None:
+def update_referenced_value(page: Page, dataset: Fixture, value: str, *, field_name: str, group: str) -> None:
     dataset.open(page)
     area = ui.content(page)
     area.get_by_text("全部清除", exact=True).click()
     expect(area.get_by_text(re.compile(r"^已選資料\s*\(0\)"))).to_be_visible()
-    ui.add_dataset_value(page, area, value)
+    ui.add_dataset_value(page, area, value, field_name=field_name, group=group)
     ui.save_change(page, ui.button(area, "儲存"), dataset.endpoint, ("PUT", "PATCH"), capture_update=True)
     dataset.open(page)
     expect(area.get_by_text(re.compile(r"^已選資料\s*\(1\)"))).to_be_visible()
@@ -764,7 +810,7 @@ def check_field_filters(
     checks.run(f"{field}｜自訂條件與條件集交集及移除", combined)
 
     def after_edit() -> dict:
-        update_referenced_value(page, dataset, alternate)
+        update_referenced_value(page, dataset, alternate, field_name=field, group=group)
         check_filter_set_contents(page, condition, dataset)
         matches = expected_ids(baseline, field, alternate, equal=True)
         report.open(page)
@@ -799,7 +845,12 @@ def check_report_spec(page: Page) -> dict:
         return {"report_id": report.record_id, **field_data}
 
     def exercise(report: Fixture) -> dict:
-        baseline, start, end = fixed_baseline(page, report)
+        attempts = []
+        data["baseline_attempts"] = attempts
+        requested_range = ui.report_range_for_run.get()
+        if requested_range:
+            data["requested_time_range"] = " - ".join(value.strftime(ui.DATE_FORMAT) for value in requested_range)
+        baseline, start, end = fixed_baseline(page, report, attempts, requested_range=requested_range)
         interval = f"{start} - {end}"
         data.update(time_range=interval, baseline_total=baseline.total, timezone=page.evaluate(
             "() => Intl.DateTimeFormat().resolvedOptions().timeZone",

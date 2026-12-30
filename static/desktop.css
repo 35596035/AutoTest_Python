@@ -155,40 +155,30 @@ main:has(#history:target) #test,
 .password-field button { min-height: 2.8rem; }
 .secondary, .primary { border-radius: .85rem; }
 .primary { box-shadow: 0 4px 15px rgb(39 64 95 / 16%); }
-.scope-toolbar { display: flex; clear: both; gap: .5rem; margin-bottom: .75rem; }
-.scope-toolbar input { flex: 1; min-width: 0; padding: .55rem .85rem; }
+.scope-toolbar { flex-wrap: nowrap; }
+.scope-toolbar input { flex: 1; padding: .55rem .85rem; }
 .scope-toolbar input::placeholder { color: var(--muted); opacity: 1; }
-.scope-toolbar button { white-space: nowrap; }
-.test-scope .choices { grid-template-columns: 1fr; gap: .35rem; }
+.test-scope .choices { gap: .35rem; }
 .scope-group {
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: .95rem;
   background: var(--input-bg);
 }
-.scope-group:has(input[name="category"]:checked) { border-color: var(--selected-border); background: var(--accent-soft); }
-.scope-group.scope-filtered { display: none; }
+.scope-group:has(input[name="category"]:is(:checked, :indeterminate)) { border-color: var(--selected-border); background: var(--accent-soft); }
 .scope-group-head { flex-wrap: nowrap; gap: .65rem; padding-inline: .55rem; }
-.scope-group .choice, .scope-group .choice:has(input:checked) {
+.scope-group .choice, .scope-group .choice:has(input:is(:checked, :indeterminate)) {
   flex: 1;
   border: 0;
   background: transparent;
   font-weight: 650;
   min-width: 0;
 }
-.scope-expand { display: inline-flex; gap: .25rem; justify-content: center; min-width: 4.35rem; }
 .scope-group-head button { padding-block: .25rem; }
-.scope-expand[aria-expanded="true"] span { rotate: 180deg; }
 .scope-cases {
-  display: block;
-  margin: 0;
-  padding: .5rem .95rem .65rem 2.2rem;
+  padding: .5rem .95rem .65rem 1.65rem;
   border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: .875rem;
-  overflow-wrap: anywhere;
 }
-.scope-cases li + li { margin-top: .25rem; }
 #scope-empty { display: block; margin-top: .5rem; }
 .start-actions {
   position: sticky;
@@ -202,7 +192,6 @@ main:has(#history:target) #test,
   backdrop-filter: blur(20px);
 }
 .run-buttons button { min-height: 2.85rem; padding-inline: 1.35rem; }
-.scope-total { display: block; font-size: 1rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 
 .history:target { margin-block: 2rem; }
 .history-heading { padding: 1.45rem 1.5rem; }

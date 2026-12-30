@@ -34,7 +34,6 @@ window.addEventListener("hashchange", updateWorkspaceNavigation);
 updateWorkspaceNavigation();
 
 if (configuration) {
-  const alerts = configuration.querySelector('input[name="category"][value="alerts"]');
   const recipient = configuration.querySelector("#recipient-account");
   const recipientDialog = configuration.querySelector("#recipient-dialog");
   const recipientEntry = configuration.querySelector("#recipient-entry");
@@ -44,15 +43,24 @@ if (configuration) {
   const changePassword = configuration.querySelector("#change-password");
   const newPassword = configuration.querySelector("#TEST_CHANGE_PASSWORD");
   const newPasswordField = configuration.querySelector("#change-password-field");
+  const reportCase = configuration.querySelector("[data-report-spec]");
+  const reportDialog = configuration.querySelector("#report-dialog");
+  const reportStart = configuration.elements.namedItem("report_start");
+  const reportEnd = configuration.elements.namedItem("report_end");
+  const reportStartEntry = configuration.querySelector("#report-start");
+  const reportEndEntry = configuration.querySelector("#report-end");
+  const reportRangeError = configuration.querySelector("#report-range-error");
+  const saveReportSettings = configuration.querySelector("#save-report-settings");
   const start = configuration.querySelector("#start-test");
   const startWithoutScreenshots = configuration.querySelector("#start-without-screenshots");
-  const desktop = window.matchMedia("(min-width: 64rem)");
   const scope = [...configuration.querySelectorAll("[data-scope-group]")].map((group) => ({
     group,
     input: group.querySelector('input[name="category"]'),
     name: group.querySelector("[data-scope-name]").textContent.trim(),
-    cases: [...group.querySelectorAll(".scope-cases li")].map((item) => item.textContent.trim()),
+    cases: [...group.querySelectorAll('input[name="case"]')],
+    expand: group.querySelector("[data-scope-expand]"),
   }));
+  const alerts = scope.find(({ input }) => input.value === "alerts");
   const scopeTotal = configuration.querySelector("#scope-total");
   const scopeRole = configuration.querySelector("#scope-role");
   const scopeSearch = configuration.querySelector("#scope-search");
@@ -68,7 +76,7 @@ if (configuration) {
     toggle.setAttribute("aria-label", toggle.textContent + label);
   }
 
-  function updatePasswordField() {
+  function updateRunControls() {
     const enabled = changePassword.checked;
     newPasswordField.hidden = !enabled;
     newPassword.disabled = !enabled;
@@ -77,30 +85,39 @@ if (configuration) {
       newPassword.value = "";
       showPassword(newPasswordField.querySelector("[data-password-toggle]"), false);
     }
+    const reportSelected = reportCase.checked && !reportCase.disabled;
+    reportStart.disabled = !reportSelected;
+    reportEnd.disabled = !reportSelected;
     const disabled = (enabled && !newPassword.value.trim()) ||
-      ((desktop.matches || scopeRole.value !== "") && !scope.some(isSelected));
+      !scope.some(({ input }) => !input.disabled && (input.checked || input.indeterminate));
     start.disabled = disabled;
     startWithoutScreenshots.disabled = disabled;
   }
 
-  function isSelected({ input }) {
-    return !input.disabled && input.checked;
-  }
-
   function updateSelection() {
-    const selected = scope.filter(isSelected);
-    const count = selected.reduce((total, group) => total + group.cases.length, 0);
-    scopeTotal.textContent = selected.length
-      ? `已選 ${selected.length} 個分類 · ${count} 項案例`
-      : "請先勾選測試分類";
-    updatePasswordField();
+    let selected = 0;
+    let available = 0;
+    for (const { input, name, cases, expand } of scope) {
+      const count = cases.filter((item) => item.checked).length;
+      input.checked = count === cases.length;
+      input.indeterminate = count > 0 && !input.checked;
+      expand.querySelector("[data-group-count]").textContent = `${count} / ${cases.length}`;
+      expand.setAttribute("aria-label", `${name}，已選 ${count} 項，共 ${cases.length} 項案例`);
+      if (!input.disabled) {
+        selected += count;
+        available += cases.length;
+      }
+    }
+    scopeTotal.textContent = `已選 ${selected} / ${available} 項案例`;
+    updateRunControls();
   }
 
   function updateScopeSearch() {
     const query = scopeSearch.value.trim().toLocaleLowerCase();
     let matched = false;
     for (const { group, input, name, cases } of scope) {
-      const found = !query || [name, ...cases].some((value) => value.toLocaleLowerCase().includes(query));
+      const found = !query || name.toLocaleLowerCase().includes(query) ||
+        cases.some((item) => item.labels[0].textContent.toLocaleLowerCase().includes(query));
       group.classList.toggle("scope-filtered", !found);
       matched ||= !input.disabled && found;
     }
@@ -109,8 +126,9 @@ if (configuration) {
 
   function updateRoleScope() {
     const allowed = scopeRole.selectedOptions[0]?.dataset.categories?.split(" ");
-    for (const { group, input } of scope) {
+    for (const { group, input, cases } of scope) {
       input.disabled = !!allowed && !allowed.includes(input.value);
+      for (const item of cases) item.disabled = input.disabled;
       group.hidden = input.disabled;
     }
     updateScopeSearch();
@@ -122,42 +140,51 @@ if (configuration) {
       showPassword(toggle, document.getElementById(toggle.dataset.passwordToggle).type === "password");
     });
   }
-  changePassword.addEventListener("change", updatePasswordField);
-  newPassword.addEventListener("input", updatePasswordField);
-  desktop.addEventListener("change", updateSelection);
+  changePassword.addEventListener("change", updateRunControls);
+  newPassword.addEventListener("input", updateRunControls);
   window.addEventListener("pageshow", updateRoleScope);
-  for (const { group, input } of scope) {
-    input.addEventListener("change", updateSelection);
-    const toggle = group.querySelector("[data-scope-expand]");
-    toggle.addEventListener("click", () => {
-      const list = document.getElementById(toggle.getAttribute("aria-controls"));
+  for (const { input, cases, expand } of scope) {
+    input.addEventListener("change", () => {
+      for (const item of cases) item.checked = input.checked;
+      updateSelection();
+    });
+    for (const item of cases) item.addEventListener("change", updateSelection);
+    expand.addEventListener("click", () => {
+      const list = document.getElementById(expand.getAttribute("aria-controls"));
       list.hidden = !list.hidden;
-      toggle.setAttribute("aria-expanded", String(!list.hidden));
+      expand.setAttribute("aria-expanded", String(!list.hidden));
     });
   }
   scopeRole.addEventListener("change", updateRoleScope);
   scopeSearch.addEventListener("input", updateScopeSearch);
   for (const [selector, checked] of [["#scope-select-all", true], ["#scope-clear", false]]) {
     configuration.querySelector(selector).addEventListener("click", () => {
-      for (const { input } of scope) {
-        if (!input.disabled) input.checked = checked;
+      for (const { input, cases } of scope) {
+        if (input.disabled) continue;
+        for (const item of cases) item.checked = checked;
       }
       updateSelection();
     });
   }
   updateRoleScope();
+  configuration.elements.namedItem("case_preferences").disabled = false;
 
   configuration.querySelector("#apply-last-settings").addEventListener("click", () => {
     const settings = JSON.parse(configuration.querySelector("#last-settings-data").textContent);
-    for (const name of ["BASE_URL", "TEST_USERNAME", "COMPANY_NAME", "recipient_account", "application_system"]) {
+    for (const name of [
+      "BASE_URL", "TEST_USERNAME", "COMPANY_NAME", "recipient_account", "application_system", "report_start", "report_end",
+    ]) {
       configuration.elements.namedItem(name).value = settings[name] ?? "";
     }
     scopeRole.value = settings.role ?? "";
     if (scopeRole.selectedIndex === -1) scopeRole.value = "";
     const categories = new Set(settings.categories);
+    const caseIds = Array.isArray(settings.case_ids) ? new Set(settings.case_ids) : null;
     const screenshotCategories = new Set(settings.screenshot_categories);
-    for (const { group, input } of scope) {
-      input.checked = categories.has(input.value);
+    for (const { group, input, cases } of scope) {
+      for (const item of cases) {
+        item.checked = caseIds ? caseIds.has(item.value) : categories.has(input.value);
+      }
       group.querySelector('input[name="screenshot_category"]').checked = screenshotCategories.has(input.value);
     }
     changePassword.checked = settings.change_password === true;
@@ -168,6 +195,43 @@ if (configuration) {
     scopeSearch.value = "";
     updateRoleScope();
     configuration.querySelector("#last-settings-status").textContent = "已套用上次測試設定。";
+  });
+
+  function validateReportRange() {
+    let message = "";
+    if (!reportStartEntry.validity.valid || !reportEndEntry.validity.valid) {
+      message = "請填寫有效的日期與時間，精確到分鐘。";
+    } else if (Boolean(reportStartEntry.value) !== Boolean(reportEndEntry.value)) {
+      message = "請同時填寫報表的開始時間與結束時間。";
+    } else if (reportStartEntry.valueAsNumber >= reportEndEntry.valueAsNumber) {
+      message = "報表結束時間必須晚於開始時間。";
+    }
+    reportRangeError.textContent = message;
+    reportRangeError.hidden = !message;
+    saveReportSettings.disabled = !!message;
+    return !message;
+  }
+
+  reportStartEntry.addEventListener("input", validateReportRange);
+  reportEndEntry.addEventListener("input", validateReportRange);
+  reportDialog.addEventListener("close", () => {
+    reportStartEntry.disabled = true;
+    reportEndEntry.disabled = true;
+  });
+  configuration.querySelector("#report-settings").addEventListener("click", () => {
+    reportStartEntry.disabled = false;
+    reportEndEntry.disabled = false;
+    reportStartEntry.value = reportStart.value;
+    reportEndEntry.value = reportEnd.value;
+    validateReportRange();
+    reportDialog.showModal();
+    reportStartEntry.focus();
+  });
+  saveReportSettings.addEventListener("click", () => {
+    if (!validateReportRange()) return;
+    reportStart.value = reportStartEntry.value;
+    reportEnd.value = reportEndEntry.value;
+    reportDialog.close();
   });
 
   configuration.querySelector("#recipient-settings").addEventListener("click", () => {
@@ -202,10 +266,10 @@ if (configuration) {
     }
   });
   configuration.addEventListener("submit", (event) => {
-    updatePasswordField();
-    if (start.disabled || recipientDialog.open || applicationDialog.open) {
+    updateRunControls();
+    if (start.disabled || reportDialog.open || recipientDialog.open || applicationDialog.open) {
       event.preventDefault();
-    } else if (!alerts.disabled && alerts.checked && !applicationConfirmed) {
+    } else if (!alerts.input.disabled && (alerts.input.checked || alerts.input.indeterminate) && !applicationConfirmed) {
       event.preventDefault();
       pendingStart = event.submitter || start;
       applicationEntry.value = application.value;

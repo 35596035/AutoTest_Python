@@ -140,12 +140,37 @@ legend { width: 100%; padding: 1.15rem 0 .75rem; border-top: 1px solid var(--lin
   color: var(--ink);
   font: inherit;
 }
+.scope-toolbar { display: flex; flex-wrap: wrap; clear: both; gap: .5rem; margin-bottom: .75rem; }
+.scope-toolbar input {
+  flex: 1 1 10rem;
+  min-width: 0;
+  padding: .45rem .65rem;
+  border: 1px solid var(--input-border);
+  border-radius: .4rem;
+  background: var(--input-bg);
+  color: var(--ink);
+  font: inherit;
+}
+.scope-toolbar button { white-space: nowrap; }
+.test-scope .choices { grid-template-columns: 1fr; }
+.scope-group.scope-filtered { display: none; }
 .choice { display: flex; align-items: center; gap: .55rem; cursor: pointer; min-height: 2.5rem; font-size: .9rem; }
 .choices .choice { border: 1px solid var(--line); border-radius: .4rem; padding: .3rem .65rem; }
-.choices .choice:has(input:checked) { background: var(--accent-soft); border-color: var(--selected-border); }
-.choice input, .capture-choice input { width: 1rem; height: 1rem; accent-color: var(--accent); margin: 0; flex: 0 0 auto; }
+.choices .choice:has(input:is(:checked, :indeterminate)) { background: var(--accent-soft); border-color: var(--selected-border); }
+.choice input, .capture-choice input, .scope-case input { width: 1rem; height: 1rem; accent-color: var(--accent); margin: 0; flex: 0 0 auto; }
 .scope-group-head { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .45rem; }
-.scope-group-head .choice { flex: 1 0 100%; }
+.scope-group-head .choice { flex: 1 1 9rem; }
+.scope-expand { display: inline-flex; gap: .3rem; justify-content: center; min-width: 4.35rem; font-variant-numeric: tabular-nums; }
+.scope-expand[aria-expanded="true"] [aria-hidden="true"] { rotate: 180deg; }
+.scope-cases { list-style: none; margin: 0; padding: .35rem .65rem; font-size: .875rem; }
+.scope-case { display: flex; align-items: baseline; gap: .55rem; padding: .35rem .45rem; cursor: pointer; overflow-wrap: anywhere; }
+.scope-case:hover { background: var(--row-hover); }
+.scope-case input { align-self: start; margin-top: .15rem; }
+.report-range-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .55rem; }
+.report-range-fields input { min-width: 0; width: 100%; }
+#report-range-error { margin-top: .55rem; }
+.scope-total { font-weight: 750; font-variant-numeric: tabular-nums; }
+.start-actions { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
 .capture-choice {
   display: inline-flex;
   align-items: center;
