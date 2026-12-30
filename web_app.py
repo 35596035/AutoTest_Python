@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
 
+from app_version import resolve_app_version
 from load_env import ENV_FIELDS, app_directory, env_defaults, split_login_account
 from main import (
     APPLICATION_SYSTEM_ENV, CATEGORIES, LOGIN_DOMAIN_ERROR, RECIPIENT_ACCOUNT_ENV,
@@ -341,6 +342,7 @@ def create_app(
     app.jinja_env.globals.update(
         case_states=CASE_STATES, run_states=RUN_STATES, categories=CATEGORIES,
         active_states=ACTIVE_STATES, screenshots=screenshots,
+        app_version=resolve_app_version(PROJECT_DIR),
         browser_view_url=browser_view_url if target_origin(browser_view_url) else "",
     )
 

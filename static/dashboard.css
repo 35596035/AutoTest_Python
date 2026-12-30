@@ -73,9 +73,11 @@ h2 { font-size: 1.18rem; line-height: 1.35; }
 .shell { width: min(100% - 3rem, 73rem); margin-inline: auto; }
 .site-header { background: var(--nav); color: white; border-bottom: 3px solid #316ddd; }
 .topbar { display: flex; min-height: 4.25rem; align-items: center; justify-content: space-between; gap: 1rem; }
+.brand-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .7rem; min-width: 0; }
 .brand, .nav-link { color: white; text-decoration: none; }
 .brand { display: inline-flex; align-items: center; gap: .7rem; font-weight: 650; }
 .brand-mark { padding: .22rem .5rem; border-radius: .35rem; background: #265fbf; font-size: .9rem; }
+.app-version { color: #d9e6ff; font-size: .75rem; overflow-wrap: anywhere; }
 .nav-link { color: #d9e6ff; font-size: .9rem; }
 .nav-link:hover { text-decoration: underline; }
 .topbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .85rem; }

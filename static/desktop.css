@@ -70,6 +70,7 @@ main.shell { padding-bottom: 1.25rem; }
 .topbar { justify-content: flex-start; gap: 2.2rem; min-height: 4.65rem; }
 .brand { color: var(--ink); }
 .brand-mark { padding: .5rem .7rem; border-radius: .85rem; background: var(--primary); color: #fff; }
+.app-version { color: var(--muted); }
 .workspace-navigation { display: flex; align-self: stretch; gap: 1.5rem; }
 .workspace-navigation a {
   display: grid;

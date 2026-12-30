@@ -20,7 +20,10 @@
 <body>
   <header class="site-header">
     <nav class="shell topbar" aria-label="主選單">
-      <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">DAM+</span> 自動化測試</a>
+      <div class="brand-heading">
+        <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">DAM+</span> 自動化測試</a>
+        {% if app_version %}<small class="app-version">版本 {{ app_version }}</small>{% endif %}
+      </div>
       {% set workspace_url = '' if request.endpoint in ('index', 'start') else url_for('index') %}
       <div class="workspace-navigation desktop-only">
         <a href="{{ workspace_url }}#test" data-workspace-view="test">執行測試</a>
