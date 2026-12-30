@@ -4,4 +4,4 @@ __pycache__/
 screenshots/
 /build/
 /DAM-Test.exe
-*.md
+DAM*.md
